@@ -4,6 +4,11 @@ namespace Pomogator.Vpn;
 
 internal sealed record TunTrafficSample(TunPacketSample? Windows, TunXraySample? Xray)
 {
+    internal bool BidirectionalSince(TunTrafficSample start) =>
+        Xray is { } end && start.Xray is { } first &&
+        end.InboundUplink > first.InboundUplink && end.InboundDownlink > first.InboundDownlink &&
+        end.OutboundUplink > first.OutboundUplink && end.OutboundDownlink > first.OutboundDownlink;
+
     internal static async Task<TunTrafficSample> Capture(Guid id, int port, int pid, CancellationToken token)
     {
         var windows = TunPacketCounters.Read(id);

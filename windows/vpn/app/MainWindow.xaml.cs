@@ -166,6 +166,27 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool WantsTun => TunMode.IsChecked == true || AutoMode.IsChecked == true && TunWindows.SupportsWindows;
+    private bool WantsSystem => SystemMode.IsChecked == true || AutoMode.IsChecked == true && !TunWindows.SupportsWindows;
+    private string? beforeIp;
+
+    private async void RepairClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || verifying || closeRequested) return;
+        if (Connection.Active)
+        {
+            await CheckRunningConnection(true);
+            if (Connection.Phase != Phase.Unstable || closeRequested) return;
+            if (MessageBox.Show(this, "Проверка не прошла. Перезапустить сеанс? В перерыве возможен прямой доступ в интернет.",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            await StopFromUi();
+        }
+        if (closeRequested || busy || Connection.Active) return;
+        if (proxy.HasRecovery && !RestoreProxy(true)) return;
+        if (File.Exists(LocalData.TunRecovery)) { ReportProblem("Перезапустите программу для восстановления TUN."); return; }
+        ConnectClick(sender, e);
+    }
+
     private void Render()
     {
         var phase = Connection.Phase;
@@ -208,13 +229,16 @@ public partial class MainWindow : Window
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
+        Repair.IsEnabled = selected != null && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
         EmptyServers.Visibility = ProfilesList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var mode = connected ? Connection.SystemProxy : SystemMode.IsChecked == true;
-        var modeText = tun != null || startingTun || !connected && TunMode.IsChecked == true ? "VPN-туннель TUN" :
+        var mode = connected ? Connection.SystemProxy : WantsSystem;
+        var modeText = tun != null || startingTun || !connected && WantsTun ? "VPN-туннель TUN" :
             mode ? "Системный прокси Windows" : "Локальный прокси";
+        if (editable && AutoMode.IsChecked == true && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))
+            ModeHint.Text = "Авто · " + modeText + ". При ошибке режим не меняется.";
         var protocol = selected == null ? "" : "VLESS · " + Transport(selected.Transport) +
             (selected.Security == "none" ? " (тестовый)" : " · " + selected.Security.ToUpperInvariant()) + "  |  ";
         ConnectionMeta.Text = protocol + modeText + (Connection.ConnectedAt is { } active
@@ -249,11 +273,12 @@ public partial class MainWindow : Window
         if (Connection.Active) { await StopFromUi(); return; }
         if (busy || Servers.SelectedItem is not Profile profile) return;
 
-        var systemMode = SystemMode.IsChecked == true;
+        if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) { ReportProblem("Сначала восстановите настройки сети."); return; }
+        var systemMode = WantsSystem;
         if (systemMode && MessageBox.Show(this,
             "Включить системный прокси после подтверждения VPN? Исходные параметры WinINet будут сохранены для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        var tunMode = TunMode.IsChecked == true;
+        var tunMode = WantsTun;
         if (tunMode && MessageBox.Show(this,
             "Запустить TUN с правами администратора? Wintun создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
             "IPv6 будет блокироваться до завершения. Для TUN весь публичный трафик идёт через выбранный VLESS. " +
@@ -287,6 +312,13 @@ public partial class MainWindow : Window
                 LogSecurityContext();
             }
 
+            beforeIp = null;
+            if (!SystemProxy.AnyInUse() && !TunWindows.OtherVpn())
+            {
+                using var baseline = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false });
+                Detail.Text = "Проверяем внешний IP до подключения…";
+                beforeIp = await InternetHealth.ExternalIpAsync(baseline, source.Token);
+            }
             var executable = tunMode ? TunConfig.Executable : "xray.exe";
             var path = Path.Combine(AppContext.BaseDirectory, executable);
             if (!File.Exists(path)) throw new VpnError($"В комплекте отсутствует {executable}. Распакуйте архив полностью.");
@@ -475,6 +507,7 @@ public partial class MainWindow : Window
 
     private void Stop(bool failed, string? reason = null)
     {
+        bool warn = failed && Connection.Active;
         Connection.BeginStop();
         health?.Cancel();
         health?.Dispose();
@@ -493,9 +526,16 @@ public partial class MainWindow : Window
         var detail = reason ?? (failed ? "Сеанс завершён с ошибкой." : "Сеанс завершён.");
         if (!restored) detail += " Восстановление системного прокси ожидает повторной проверки.";
         if (!routeRestored) detail += " Восстановление TUN ожидает повторной проверки.";
+        ipStatus = "Внешний IP: сеанс завершён.";
         Connection.End(failed || !restored || !routeRestored);
         Detail.Text = detail;
         AddLog(detail);
+        if (warn && !closeRequested)
+        {
+            ShowFromTray();
+            MessageBox.Show(this, detail + " Защита не подтверждена. Возможен прямой выход в интернет.",
+                Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private bool FinishTun()
@@ -552,6 +592,7 @@ public partial class MainWindow : Window
                 "Внешний IP: " + ip + (comparable == null ? "" : comparable == ip
                     ? " · совпадает с проверкой через локальный VLESS."
                     : " · результат через локальный VLESS отличается.");
+            if (beforeIp != null) ipStatus += " До подключения: " + beforeIp + (ip == beforeIp ? " · IP не изменился." : "");
             Render();
         }
         catch (Exception) { } // Optional; never leak request details or change the session state here.
@@ -667,6 +708,7 @@ public partial class MainWindow : Window
                 try
                 {
                     var addresses = await Dns.GetHostAddressesAsync(peerHost!, AddressFamily.InterNetwork, lookup.Token);
+                    if (token.IsCancellationRequested || core != process) return;
                     if (addresses.Length != 0 && !addresses.Select(address => address.ToString()).Contains(active.Record.Peer))
                     {
                         Stop(true, "IPv4-адрес сервера изменился. Подключитесь снова для безопасного обновления маршрута.");
@@ -955,7 +997,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.3.9", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.0", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();

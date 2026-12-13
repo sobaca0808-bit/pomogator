@@ -128,17 +128,25 @@ internal static class TunConnectivity
         lines.AddRange(afterDns.Describe("DNS", afterHttps, !directResult.Success || !windowsResult.Success));
         await AddEngineEvents("DNS");
 
+        var proof = afterHttps.BidirectionalSince(previous);
         var https = pinned;
         if (!pinned.Success && TunWindows.Find(record.Id) != null)
         {
             try
             {
                 using var fallback = TunWindows.Http(record.Id);
+                var start = await Capture();
                 var alternative = await InternetHealth.ProbeAsync(fallback, token);
+                proof = (await Capture()).BidirectionalSince(start);
                 if (alternative is { } elapsed)
                     https = new(true, "альтернативный контрольный адрес доступен через Wintun", (long)elapsed.TotalMilliseconds);
             }
             catch (VpnError) { lines.Add("Резервная HTTPS-проба · интерфейс Wintun больше недоступен."); }
+        }
+        if (https.Success && !proof)
+        {
+            lines.Add("HTTPS доступен, но двусторонний рост счётчиков TUN и VLESS не подтверждён.");
+            https = new(false, "Недостаточно данных о прохождении трафика TUN и VLESS", https.Milliseconds);
         }
         return new TunChecks(directResult, windowsResult, https, lines.ToArray(), pinned, control);
 

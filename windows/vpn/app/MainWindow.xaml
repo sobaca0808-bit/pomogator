@@ -31,7 +31,7 @@
             </Border>
             <StackPanel VerticalAlignment="Center">
               <TextBlock FontSize="23" FontWeight="SemiBold" Text="ПОМОГАТОР VPN"/>
-              <TextBlock FontSize="12" Foreground="{StaticResource Muted}" Text="Версия 0.3.9"/>
+              <TextBlock FontSize="12" Foreground="{StaticResource Muted}" Text="Версия 0.4.0"/>
             </StackPanel>
           </StackPanel>
         </DockPanel>
@@ -39,7 +39,8 @@
           <StackPanel>
             <TextBlock Text="Настройки" FontWeight="SemiBold" FontSize="17" Margin="0,0,0,10"/>
             <WrapPanel x:Name="Modes">
-              <RadioButton x:Name="LocalMode" Content="Локальный прокси" IsChecked="True" Checked="ModeChanged" Margin="0,0,20,10"/>
+              <RadioButton x:Name="AutoMode" Content="Авто" IsChecked="True" Checked="ModeChanged" Margin="0,0,20,10"/>
+              <RadioButton x:Name="LocalMode" Content="Локальный прокси" Checked="ModeChanged" Margin="0,0,20,10"/>
               <RadioButton x:Name="SystemMode" Content="Системный прокси Windows" Checked="ModeChanged" Margin="0,0,20,10"/>
               <RadioButton x:Name="TunMode" Content="VPN-туннель TUN" Checked="ModeChanged" Margin="0,0,0,10"/>
             </WrapPanel>
@@ -116,6 +117,7 @@
         <Border Style="{StaticResource Panel}" Margin="0,15,0,0" Padding="16,12">
           <StackPanel>
             <DockPanel>
+              <Button x:Name="Repair" DockPanel.Dock="Right" Content="Исправить автоматически" Click="RepairClick" Margin="8,0,0,0"/>
               <Button x:Name="Verify" DockPanel.Dock="Right" Content="Проверить соединение" Click="VerifyClick" Margin="8,0,0,0"/>
               <TextBlock Text="Диагностика" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
