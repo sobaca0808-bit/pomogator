@@ -10,6 +10,10 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        Assert(!SharingProbe.PreferTunnel(true, SharingState.Active), "Preserve ICS");
+        Assert(!SharingProbe.PreferTunnel(true, SharingState.Unknown), "Unknown ICS");
+        Assert(SharingProbe.PreferTunnel(true, SharingState.Off), "Auto TUN");
+        Assert(!SharingProbe.PreferTunnel(false, SharingState.Off), "Unsupported TUN");
         var zero = new TunTrafficSample(null, new TunXraySample(0,0,0,0));
         Assert(new TunTrafficSample(null, new TunXraySample(1,1,1,1)).BidirectionalSince(zero), "TUN proof");
         Assert(!new TunTrafficSample(null, new TunXraySample(568,0,0,0)).BidirectionalSince(zero), "Partial TUN");

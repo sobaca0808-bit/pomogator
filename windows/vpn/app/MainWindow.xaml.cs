@@ -166,8 +166,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool WantsTun => TunMode.IsChecked == true || AutoMode.IsChecked == true && TunWindows.SupportsWindows;
-    private bool WantsSystem => SystemMode.IsChecked == true || AutoMode.IsChecked == true && !TunWindows.SupportsWindows;
+    private SharingState sharing;
+    private bool AutoTun => SharingProbe.PreferTunnel(TunWindows.SupportsWindows, sharing);
+    private bool WantsTun => TunMode.IsChecked == true || AutoMode.IsChecked == true && AutoTun;
+    private bool WantsSystem => SystemMode.IsChecked == true || AutoMode.IsChecked == true && !AutoTun;
     private string? beforeIp;
 
     private async void RepairClick(object sender, RoutedEventArgs e)
@@ -183,7 +185,22 @@ public partial class MainWindow : Window
         }
         if (closeRequested || busy || Connection.Active) return;
         if (proxy.HasRecovery && !RestoreProxy(true)) return;
-        if (File.Exists(LocalData.TunRecovery)) { ReportProblem("Перезапустите программу для восстановления TUN."); return; }
+        if (File.Exists(LocalData.TunRecovery))
+        {
+            busy = true;
+            Render();
+            try
+            {
+                var record = LocalData.Read<TunRecovery>(LocalData.TunRecovery)
+                    ?? throw new VpnError("Запись восстановления TUN повреждена.");
+                using var previous = new TunSession(record);
+                await previous.RestoreAsync(CancellationToken.None);
+                AddLog("Восстановление предыдущего сеанса TUN подтверждено.");
+            }
+            catch (Exception error) { ReportProblem(Explain(error)); return; }
+            finally { busy = false; Render(); if (closeRequested) Close(); }
+            if (closeRequested) return;
+        }
         ConnectClick(sender, e);
     }
 
@@ -224,12 +241,12 @@ public partial class MainWindow : Window
             ? "Для смены режима сначала отключите VPN."
             : File.Exists(LocalData.TunRecovery) ? "Ожидается восстановление предыдущего TUN. Перезапустите приложение для проверки."
             : !TunWindows.SupportsWindows ? "Для TUN нужна Windows 10 22H2 x64 или новее." : "";
-        if (!TunMode.IsEnabled && editable && TunMode.IsChecked == true) LocalMode.IsChecked = true;
-        if (!SystemMode.IsEnabled && editable && SystemMode.IsChecked == true) LocalMode.IsChecked = true;
+
+
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
-        Repair.IsEnabled = selected != null && !busy && !verifying && (editable || connected);
+        Repair.IsEnabled = (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
         EmptyServers.Visibility = ProfilesList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -238,7 +255,8 @@ public partial class MainWindow : Window
         var modeText = tun != null || startingTun || !connected && WantsTun ? "VPN-туннель TUN" :
             mode ? "Системный прокси Windows" : "Локальный прокси";
         if (editable && AutoMode.IsChecked == true && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))
-            ModeHint.Text = "Авто · " + modeText + ". При ошибке режим не меняется.";
+            ModeHint.Text = "Авто проверит общий доступ ICS перед подключением. При ошибке режим не меняется.";
+        if (editable && AutoMode.IsChecked == true) modeText = "Авто · выбор при подключении";
         var protocol = selected == null ? "" : "VLESS · " + Transport(selected.Transport) +
             (selected.Security == "none" ? " (тестовый)" : " · " + selected.Security.ToUpperInvariant()) + "  |  ";
         ConnectionMeta.Text = protocol + modeText + (Connection.ConnectedAt is { } active
@@ -274,9 +292,29 @@ public partial class MainWindow : Window
         if (busy || Servers.SelectedItem is not Profile profile) return;
 
         if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) { ReportProblem("Сначала восстановите настройки сети."); return; }
+        if (AutoMode.IsChecked == true || TunMode.IsChecked == true)
+        {
+            busy = true;
+            Render();
+            try
+            {
+                sharing = await Task.Run(SharingProbe.Read).WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception) { sharing = SharingState.Unknown; }
+            finally { busy = false; Render(); }
+            if (closeRequested) { Close(); return; }
+            AddLog(sharing switch {
+                SharingState.Active => "ICS включена. Настройки раздачи не меняются.",
+                SharingState.Off => "Общий доступ ICS не обнаружен.",
+                _ => "Windows не подтвердила состояние ICS."
+            });
+        }
         var systemMode = WantsSystem;
         if (systemMode && MessageBox.Show(this,
-            "Включить системный прокси после подтверждения VPN? Исходные параметры WinINet будут сохранены для восстановления.",
+            (AutoMode.IsChecked != true ? "" : sharing == SharingState.Active ?
+                "Обнаружена раздача ICS. Выбран прокси только для совместимых программ ПК. Телефон не защищён этим режимом. " :
+                sharing == SharingState.Unknown ? "Состояние ICS неизвестно. Авто предлагает прокси только для совместимых программ ПК. " : "") +
+            "Включить системный прокси после проверки VLESS? Исходные параметры WinINet будут сохранены для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
         if (tunMode && MessageBox.Show(this,
@@ -313,7 +351,7 @@ public partial class MainWindow : Window
             }
 
             beforeIp = null;
-            if (!SystemProxy.AnyInUse() && !TunWindows.OtherVpn())
+            if ((systemMode || tunMode) && !SystemProxy.AnyInUse() && !TunWindows.OtherVpn())
             {
                 using var baseline = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false });
                 Detail.Text = "Проверяем внешний IP до подключения…";
@@ -662,8 +700,8 @@ public partial class MainWindow : Window
             }
             if (proxy.ReleaseIfChanged())
             {
-                Connection.ReleaseSystemProxy();
-                ReportProblem("Системный прокси изменился извне. Ядро работает в локальном режиме.");
+                Stop(true, "Системный прокси изменён другой программой. Её настройки сохранены.");
+                return;
             }
         }
         catch (Exception error)

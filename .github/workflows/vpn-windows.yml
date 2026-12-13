@@ -61,6 +61,7 @@ jobs:
             }
           ) } | ConvertTo-Json -Depth 4 | Set-Content windows/vpn/dist/build-info.json -Encoding utf8
           Copy-Item windows/vpn/TEST-RU.txt windows/vpn/dist/
+          @("Windows x64 CI $revision", "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "PASS Xray build and tests", "PASS profiles, local VLESS, WinINet and native TUN tests", "PASS WPF and tray", "NOT TESTED owner PC, Kaspersky, PPPoE, ICS, phone, public VPN") | Set-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
           Set-Location windows/vpn/dist
           Get-ChildItem -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($PWD.Path,$_.FullName))" } | Set-Content ../SHA256SUMS.txt -Encoding utf8
           Move-Item ../SHA256SUMS.txt .
