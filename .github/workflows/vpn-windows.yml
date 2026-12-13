@@ -3,9 +3,6 @@ name: ПОМОГАТОР VPN 0.4.0 — Windows x64
 on:
   push:
     branches: [test/vpn-0.4.0]
-    paths:
-      - windows/vpn/**
-      - .github/workflows/vpn-windows.yml
   pull_request:
     paths:
       - windows/vpn/**
@@ -17,7 +14,7 @@ permissions:
 
 jobs:
   build-test:
-    if: github.event_name != 'pull_request' || github.head_ref != 'vpn-v0.4.0-verified-endpoints' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/vpn-0.4.0' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 35
     steps:

@@ -743,6 +743,7 @@ public partial class MainWindow : Window
             if (token.IsCancellationRequested || core != process) return;
             lastCheck = DateTimeOffset.Now;
             var next = healthPolicy.Observe(result.HasValue);
+            ScheduleHealth(next ?? TimeSpan.FromMinutes(1));
             var wasUnstable = Connection.Phase == Phase.Unstable;
             Connection.ReportHealth(result.HasValue, tunHttps);
             if (result is { } latency)
@@ -755,7 +756,7 @@ public partial class MainWindow : Window
             else
             {
                 var failure = tunFailure ?? "Контрольные адреса недоступны.";
-                Detail.Text = next == null ? failure + " Сеанс активен. Проверьте соединение вручную." :
+                Detail.Text = next == null ? failure + " Сеанс активен. Повтор через минуту." :
                     failure + $" Повтор через {next.Value.TotalSeconds:0} с.";
                 AddLog(Detail.Text);
             }
