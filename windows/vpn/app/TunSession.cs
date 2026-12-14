@@ -16,7 +16,7 @@ namespace Pomogator.Vpn;
 internal sealed record TunRequest(string Peer, Profile? Profile, bool Recover, TunBaseline Before, bool Lab = false);
 internal sealed record TunReply(bool Success, string Message, TunObservation? Observation = null, string? EngineNote = null,
     int DiagnosticsPort = 0, int EnginePid = 0, TunControlEndpoint? Control = null,
-    int Sequence = 0, string[]? Events = null, TunReference? Reference = null);
+    int Sequence = 0, string[]? Events = null, TunReference? Reference = null, int CarrierPid = 0);
 
 internal sealed record TunReference(TunProbe Before, TunProbe? After = null);
 
@@ -30,6 +30,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     internal TunObservation? Observation { get; private set; }
     internal string? EngineNote { get; private set; }
     internal int DiagnosticsPort { get; private set; }
+    internal int CarrierPid { get; private set; }
     internal int EnginePid { get; private set; }
     internal int PeerPort { get; private set; }
     internal TunControlEndpoint? Control { get; private set; }
@@ -89,6 +90,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             Observation = reply.Observation;
             EngineNote = reply.EngineNote;
             DiagnosticsPort = reply.DiagnosticsPort;
+            CarrierPid = reply.CarrierPid;
             EnginePid = reply.EnginePid;
             Control = reply.Control;
             Reference = reply.Reference;
@@ -281,7 +283,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             var note = (mux ? "Отдельный VLESS с Mux" : "Отдельный VLESS без Mux") +
                 (request.Lab ? " · пошаговый эксперимент" : " · единая транзакция") + " · " + diagnostic.Stages;
             await Send(channel, new TunReply(true, "", observation, EngineNote: note, DiagnosticsPort: diagnosticsPort,
-                EnginePid: engine.ProcessId, Control: control, Reference: reference), boot.Token);
+                EnginePid: engine.ProcessId, Control: control, Reference: reference, CarrierPid: referenceEngine.ProcessId), boot.Token);
             Task<string[]>? wfp = null;
             while (engine.Running && referenceEngine.Running)
             {

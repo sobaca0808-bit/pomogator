@@ -706,6 +706,7 @@ if (!string.IsNullOrWhiteSpace(executable))
             clients = new[] { new { id = Id } }, decryption = "none"
         } } },
         outbounds = new[] { new { protocol = "freedom", settings = new {
+            redirect = "127.0.0.1:" + destinationPort,
             finalRules = new[] { new { action = "allow", ip = new[] { "127.0.0.1/32" }, port = destinationPort.ToString() } }
         } } }
     });
@@ -730,6 +731,7 @@ if (!string.IsNullOrWhiteSpace(executable))
     var request = new CertificateRequest("CN=localhost", certKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     var names = new SubjectAlternativeNameBuilder();
     names.AddIpAddress(IPAddress.Loopback);
+    names.AddIpAddress(IPAddress.Parse("192.0.2.77"));
     request.CertificateExtensions.Add(names.Build());
     using var generated = request.CreateSelfSigned(DateTimeOffset.Now.AddMinutes(-1), DateTimeOffset.Now.AddMinutes(10));
     // Schannel requires an imported key handle for a temporary server certificate on Windows.
@@ -760,6 +762,34 @@ if (!string.IsNullOrWhiteSpace(executable))
             throw;
         }
         await responder;
+        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_WININET") == "1")
+        {
+            using var owned = LocalData.Lock();
+            var state = new WinInet().Read();
+            var system = new SystemProxy();
+            Assert(!system.HasRecovery && !state.InUse);
+            try
+            {
+                system.Enable(portProbe, _ => {});
+                _ = ProxyControl.VerifiedWindowsProxy(WinInet.ReadEffective(), portProbe);
+#pragma warning disable SYSLIB0014
+                var selectedProxy = WebRequest.GetSystemWebProxy();
+#pragma warning restore SYSLIB0014
+                var target = new Uri($"https://192.0.2.77:{destinationPort}/system");
+                Assert(selectedProxy.GetProxy(target) == new Uri($"http://127.0.0.1:{portProbe}/"));
+                using var auto = new HttpClient(new HttpClientHandler {
+                    Proxy = selectedProxy, AllowAutoRedirect = false,
+                    ServerCertificateCustomValidationCallback = (_, candidate, _, errors) =>
+                        candidate?.Thumbprint == certificate.Thumbprint && (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0
+                });
+                var answer = Respond(destination, certificate, 204, deadline.Token);
+                await Xray.VerifyAsync(auto, target, deadline.Token);
+                await answer;
+            }
+            finally { if (system.Active) system.Restore(); }
+            Assert(!system.HasRecovery && new WinInet().Read() == state);
+            Console.WriteLine($"PASS System-selected HTTPS over real loopback VLESS {localCycle}/10 with rollback");
+        }
         var noContent = Respond(destination, certificate, 503, deadline.Token);
         var rejection = await Fails(() => Xray.VerifyAsync(http, endpoint, deadline.Token));
         Assert(rejection.Message.Contains("503"));

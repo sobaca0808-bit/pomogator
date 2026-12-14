@@ -87,26 +87,63 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
         if (!Notify(IntPtr.Zero, 39, IntPtr.Zero, 0) || !Notify(IntPtr.Zero, 37, IntPtr.Zero, 0)) Fail();
     }
 
-    public void Write(ProxyState state)
+    public void Write(ProxyState state) => WriteOptions(state, false);
+
+    // Independent WinINet A entry point for legacy RAS providers. Refuse lossy
+    // conversion so that a similarly named phonebook entry can never be selected.
+    internal void WriteLegacy(ProxyState state)
     {
-        // Bypass/PAC values are observed to detect external changes. Only flags and server are changed.
-        var server = Marshal.StringToHGlobalUni(state.Server);
-        var list = Build(new[] {
-            new Option { Id = Flags, Value = new IntPtr(state.Flags) },
-            new Option { Id = Server, Value = server }
-        });
+        if (string.IsNullOrWhiteSpace(connection)) throw new VpnError("Нет имени RAS.");
+        WriteOptions(state, true);
+    }
+
+    private void WriteOptions(ProxyState state, bool legacy)
+    {
+        IntPtr Encode(string text)
+        {
+            if (!legacy) return Marshal.StringToHGlobalUni(text);
+            var bytes = Marshal.StringToHGlobalAnsi(text);
+            if (Marshal.PtrToStringAnsi(bytes) == text) return bytes;
+            Marshal.FreeHGlobal(bytes);
+            throw new VpnError("Имя или настройки RAS не представимы в кодировке Windows.");
+        }
+        var server = IntPtr.Zero;
+        var bypass = IntPtr.Zero;
+        var entry = IntPtr.Zero;
+        OptionList list = default;
         try
         {
-            if (!InternetSetOption(IntPtr.Zero, PerConnectionOption, ref list, list.Size)) Fail();
+            server = Encode(state.Server);
+            bypass = Encode(state.Bypass);
+            if (legacy) entry = Encode(connection!);
+            list = Build(new[] {
+                new Option { Id = Flags, Value = new IntPtr(state.Flags) },
+                new Option { Id = Server, Value = server },
+                new Option { Id = Bypass, Value = bypass }
+            });
+            if (legacy)
+            {
+                Marshal.FreeHGlobal(list.Connection);
+                list.Connection = entry;
+                entry = IntPtr.Zero;
+            }
+            if (!(legacy ? InternetSetOptionA(IntPtr.Zero, PerConnectionOption, ref list, list.Size) :
+                InternetSetOption(IntPtr.Zero, PerConnectionOption, ref list, list.Size))) Fail();
             Refresh();
         }
         finally
         {
+            Marshal.FreeHGlobal(entry);
             Marshal.FreeHGlobal(list.Options);
             Marshal.FreeHGlobal(list.Connection);
             Marshal.FreeHGlobal(server);
+            Marshal.FreeHGlobal(bypass);
         }
     }
+
+    [DllImport("wininet.dll", EntryPoint = "InternetSetOptionA", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InternetSetOptionA(IntPtr internet, uint option, ref OptionList list, uint size);
 
     private OptionList Build(Option[] options)
     {

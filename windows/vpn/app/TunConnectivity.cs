@@ -100,9 +100,9 @@ internal static class TunConnectivity
         {
             if (session.Reference is { } elevated)
             {
-                lines.Add(elevated.Before.Line("Отдельный Xray с повышенными правами до Wintun"));
+                lines.Add(elevated.Before.Line("Канал VLESS до Wintun"));
                 if (elevated.After is { } after)
-                    lines.Add(after.Line("Тот же отдельный Xray с повышенными правами при активном Wintun"));
+                    lines.Add(after.Line("Канал VLESS при активном Wintun"));
                 else if (elevated.Before.Success)
                     lines.Add("Отдельный Xray с повышенными правами завершился до повторного замера.");
             }
@@ -184,7 +184,7 @@ internal static class TunConnectivity
         PeerTcp? observed = null;
         do
         {
-            if (WindowsLifetime.ReadPeerTcp(session.EnginePid, peer, session.PeerPort, source) is { } sample)
+            if (WindowsLifetime.ReadPeerTcp(session.CarrierPid, peer, session.PeerPort, source) is { } sample)
                 observed = (observed ?? PeerTcp.None) | sample;
             if (probe.IsCompleted) break;
             token.ThrowIfCancellationRequested();
