@@ -34,7 +34,7 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
 
     [DllImport("wininet.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr InternetOpenW(string agent, uint access, IntPtr server, IntPtr bypass, uint flags);
-    [DllImport("wininet.dll", EntryPoint = "InternetQueryOptionW", SetLastError = true)]
+    [DllImport("wininet.dll", EntryPoint = "InternetQueryOptionA", ExactSpelling = true, SetLastError = true)]
     private static extern bool QuerySession(IntPtr session, uint option, IntPtr buffer, ref uint size);
     [DllImport("wininet.dll")]
     private static extern bool InternetCloseHandle(IntPtr session);
@@ -57,8 +57,11 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
                 if (!QuerySession(session, 38, buffer, ref size)) Fail();
                 var access = Marshal.ReadInt32(buffer);
                 if (access != 3) throw new VpnError($"WinINet PRECONFIG не выбрал прокси (тип {access}).", Check.Https);
-                string Field(int n) => Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, n * IntPtr.Size)) ?? "";
-                return ProxyControl.VerifiedWindowsProxy(new ProxyState(ProxyState.ExplicitProxy, Field(1), Field(2), ""), port);
+                string Field(int n) => Marshal.PtrToStringAnsi(Marshal.ReadIntPtr(buffer, n * IntPtr.Size)) ?? "";
+                var address = Field(1);
+                if (Environment.GetEnvironmentVariable("POMOGATOR_TEST_WININET") == "1")
+                    Console.WriteLine($"PRECONFIG length={address.Length} loopback={address.Contains("127.0.0.1")} port={address.Contains(port.ToString())} scheme={address.Contains("://")} map={address.Contains('=')}");
+                return ProxyControl.VerifiedWindowsProxy(new ProxyState(ProxyState.ExplicitProxy, address, Field(2), ""), port);
             }
             finally { Marshal.FreeHGlobal(buffer); }
         }
