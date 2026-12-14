@@ -243,6 +243,24 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     finally { ProxyControl.Restore(windows, change); }
     Assert(windows.Read() == initial);
     Console.WriteLine("PASS Windows WinINet settings applied and restored");
+    using var userLock = LocalData.Lock();
+    var nativeProxy = new SystemProxy();
+    Assert(!nativeProxy.Active && !nativeProxy.HasRecovery);
+    for (int round = 0; round < 2; round++)
+    {
+        int selected = Xray.FreePort();
+        try
+        {
+            nativeProxy.Enable(selected, Console.WriteLine);
+            Assert(nativeProxy.Active && nativeProxy.HasRecovery && !nativeProxy.ScopeChanged);
+            using var checkedClient = SystemProxy.Client(selected);
+            Assert(!nativeProxy.ReleaseIfChanged());
+        }
+        finally { if (nativeProxy.Active) nativeProxy.Restore(); }
+        Assert(!nativeProxy.HasRecovery && windows.Read() == initial);
+    }
+    Console.WriteLine("PASS Two production WinINet cycles with encrypted rollback and effective address checks");
+    passed++;
     passed++;
 }
 

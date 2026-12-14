@@ -218,7 +218,7 @@ public partial class MainWindow : Window
                 { ReportProblem("После обновления Windows обнаружен действующий прокси. Запись отменена."); return; }
                 AddLog("Исправление · обновлён кэш WinINet, проверены LAN, RAS и действующий прокси.");
             }
-            if (WantsTun && TunWindows.OtherVpn()) { ReportProblem("Другой VPN активен. Его настройки сохранены."); return; }
+            if (TunMode.IsChecked == true && TunWindows.OtherVpn()) { ReportProblem("Другой VPN активен. Его настройки сохранены."); return; }
             if (Servers.SelectedItem == null) { Render(); return; }
             repaired = true;
             AddLog("Исправление · повторный выбор маршрута и свободных портов с полной проверкой.");
@@ -338,7 +338,7 @@ public partial class MainWindow : Window
             (AutoMode.IsChecked != true ? "" : sharing == SharingState.Active ?
                 "Обнаружена раздача ICS. Выбран прокси только для совместимых программ ПК. Телефон не защищён этим режимом. " :
                 sharing == SharingState.Unknown ? "Состояние ICS неизвестно. Авто предлагает прокси только для совместимых программ ПК. " : "") +
-            "Включить системный прокси после проверки VLESS? Исходные параметры WinINet будут сохранены для восстановления.",
+            "Включить системный прокси после проверки VLESS? При отсутствии записи PPPoE будет проверен прокси LAN текущего пользователя. Исходные параметры сохраняются для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
         if (tunMode && MessageBox.Show(this,
@@ -510,10 +510,13 @@ public partial class MainWindow : Window
             stage = null;
             if (systemMode)
             {
-                proxy.Enable(checkPort, AddLog);
+                Detail.Text = "Применяем и проверяем настройки WinINet…";
+                await Task.Run(() => proxy.Enable(checkPort, line => Dispatcher.Invoke(() => AddLog(line))));
+                source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged) throw new VpnError("PPPoE изменилось во время применения прокси.");
                 Detail.Text = "Проверяем HTTPS через системный прокси Windows…";
                 await SystemProxy.VerifyAsync(checkPort, source.Token);
+                source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged || proxy.ReleaseIfChanged())
                     throw new VpnError("Windows изменила параметры после HTTPS-проверки.");
                 AddLog("Windows подтвердила адрес системного прокси. HTTPS проверен через выбранный прокси. Настройки Chrome проверяются отдельно.");
