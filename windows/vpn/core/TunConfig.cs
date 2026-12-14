@@ -134,7 +134,7 @@ public static class TunConfig
         outbounds = new[] { UplinkOutbound(peer, source, uplink, profile) }
     });
 
-    internal static Dictionary<string, object> UplinkOutbound(IPAddress peer, IPAddress source, string uplink, Profile profile)
+    public static Dictionary<string, object> UplinkOutbound(IPAddress peer, IPAddress source, string uplink, Profile profile)
     {
         if (source.AddressFamily != AddressFamily.InterNetwork || source.Equals(IPAddress.Any) ||
             IPAddress.IsLoopback(source) || source.Equals(IPAddress.Parse(Address)))
