@@ -172,6 +172,7 @@ public partial class MainWindow : Window
     private bool WantsSystem => SystemMode.IsChecked == true || AutoMode.IsChecked == true && !AutoTun;
     private string? beforeIp;
 
+    private bool repaired;
     private async void RepairClick(object sender, RoutedEventArgs e)
     {
         if (busy || verifying || closeRequested) return;
@@ -184,6 +185,11 @@ public partial class MainWindow : Window
             await StopFromUi();
         }
         if (closeRequested || busy || Connection.Active) return;
+        if (repaired && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))
+        {
+            ReportProblem("Автовосстановление уже выполнялось. Сохраните отчёт или выберите другой режим вручную.");
+            return;
+        }
         if (proxy.HasRecovery && !RestoreProxy(true)) return;
         if (File.Exists(LocalData.TunRecovery))
         {
@@ -201,7 +207,24 @@ public partial class MainWindow : Window
             finally { busy = false; Render(); if (closeRequested) Close(); }
             if (closeRequested) return;
         }
-        ConnectClick(sender, e);
+        try
+        {
+            if (WantsSystem || AutoMode.IsChecked == true)
+            {
+                if (SystemProxy.AnyInUse()) { ReportProblem("Прокси занят другим клиентом. Его настройки сохранены."); return; }
+                WinInet.Refresh();
+                var scope = RasProxyScope.Active();
+                if (WinInet.ReadEffective().InUse || new WinInet(scope).Read().InUse)
+                { ReportProblem("После обновления Windows обнаружен действующий прокси. Запись отменена."); return; }
+                AddLog("Исправление · обновлён кэш WinINet, проверены LAN, RAS и действующий прокси.");
+            }
+            if (WantsTun && TunWindows.OtherVpn()) { ReportProblem("Другой VPN активен. Его настройки сохранены."); return; }
+            if (Servers.SelectedItem == null) { Render(); return; }
+            repaired = true;
+            AddLog("Исправление · повторный выбор маршрута и свободных портов с полной проверкой.");
+            ConnectClick(Repair, e);
+        }
+        catch (Exception error) { ReportProblem(Explain(error)); }
     }
 
     private void Render()
@@ -290,6 +313,7 @@ public partial class MainWindow : Window
         }
         if (Connection.Active) { await StopFromUi(); return; }
         if (busy || Servers.SelectedItem is not Profile profile) return;
+        if (sender != Repair) repaired = false;
 
         if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) { ReportProblem("Сначала восстановите настройки сети."); return; }
         if (AutoMode.IsChecked == true || TunMode.IsChecked == true)
@@ -428,6 +452,7 @@ public partial class MainWindow : Window
                 finally
                 {
                     tunEngineNote = tun.EngineNote;
+                    if (tunEngineNote != null) AddLog(tunEngineNote);
                     tunObservation = tun.Observation ?? new TunObservation(TunConfig.AdapterId(recovery.Id), TunConfig.Adapter(recovery.Id),
                         Uplink: recovery.Before.Uplink, ExpectedDns: recovery.InstalledDns, ErrorCode: "TUN_NO_SNAPSHOT");
                 }
@@ -485,14 +510,18 @@ public partial class MainWindow : Window
             stage = null;
             if (systemMode)
             {
-                proxy.Enable(checkPort);
+                proxy.Enable(checkPort, AddLog);
+                if (proxy.ScopeChanged) throw new VpnError("PPPoE изменилось во время применения прокси.");
                 Detail.Text = "Проверяем HTTPS через системный прокси Windows…";
                 await SystemProxy.VerifyAsync(checkPort, source.Token);
+                if (proxy.ScopeChanged || proxy.ReleaseIfChanged())
+                    throw new VpnError("Windows изменила параметры после HTTPS-проверки.");
                 AddLog("Windows подтвердила адрес системного прокси. HTTPS проверен через выбранный прокси. Настройки Chrome проверяются отдельно.");
             }
             health = new CancellationTokenSource();
             ScheduleHealth(healthPolicy.Observe(true));
             Connection.Confirm(lastCheck.Value, systemMode);
+            repaired = false;
             Detail.Text = tunMode ? "IPv4 идёт через туннель. IPv6 в этом сеансе блокируется." :
                 $"HTTP 127.0.0.1:{port}" + (socksPort is { } sock ? $"   ·   SOCKS 127.0.0.1:{sock}" : "");
             _ = CheckExternalIp(core, health.Token);
@@ -1036,7 +1065,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.0", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.1", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();

@@ -39,13 +39,16 @@ internal static class PhysicalPeerTests
             var diagnostic = new TunEngineDiagnostic();
             using var tunnel = await Xray.StartAsync(executable, fixture.ToJsonString(), ready, token,
                 WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: 24,
-                diagnosticLine: diagnostic.Read, tunEgress: new TunEgress(new IPEndPoint(target.Peer, 443), target.Source, target.Before.Uplink));
+                diagnosticLine: diagnostic.Read, stageTcp: true, tunEgress: new TunEgress(new IPEndPoint(target.Peer, 443), target.Source, target.Before.Uplink));
             try
             {
                 var observed = await TunReadiness.Wait(() => {
                     var state = TunWindows.Observe(recovery, marker);
                     return state.Ready && !diagnostic.Started ? state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
                 }, () => tunnel.Running, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150), token);
+                Console.WriteLine(diagnostic.Stages);
+                if (diagnostic.Stages?.Split(" → ").Length != 5)
+                    throw new InvalidOperationException("Missing TCP phase results");
                 if (!observed.Ready)
                     throw new InvalidOperationException("Egress fixture did not confirm its interface, DNS and routes: " + observed.Failure);
                 try

@@ -4,6 +4,8 @@ namespace Pomogator.Vpn;
 
 internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, bool rawTransport = false)
 {
+    private readonly List<string> stages = new();
+    internal string? Stages { get { lock (stages) return stages.Count == 0 ? null : "TCP до сервера из Xray · " + string.Join(" → ", stages); } }
     private string? detail;
     private int? exitCode;
     private int started;
@@ -35,6 +37,16 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
 
     internal void Read(string line)
     {
+        if (line.StartsWith("PMT_STAGE ", StringComparison.Ordinal))
+        {
+            var fields = line.Split(' ');
+            if (fields.Length != 3) return;
+            var stage = fields[1] switch { "adapter" => "Wintun", "routes" => "маршруты", "ipv4" => "IPv4 и метрика",
+                "dns" => "DNS", "filters" => "фильтры TUN", _ => null };
+            var status = fields[2] switch { "OK" => "доступен", "DENIED" => "10013", "TIMEOUT" => "тайм-аут", "ERROR" => "ошибка", _ => null };
+            lock (stages) if (stage != null && status != null && stages.Count < 5) stages.Add(stage + " " + status);
+            return;
+        }
         sockets?.Read(line);
         if (line.Contains("core: Xray ", StringComparison.Ordinal) && line.EndsWith(" started", StringComparison.Ordinal))
             Interlocked.Exchange(ref started, 1);

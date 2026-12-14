@@ -238,7 +238,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             var start = Xray.StartAsync(image, config, port,
                 alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: 24,
                 diagnosticLine: diagnostic.Read, startupExit: diagnostic.Exited,
-                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile));
+                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true);
             if (await Task.WhenAny(start, runtime) == runtime) alive.Cancel();
             engine = await start;
             // Xray starts tagged listeners in unspecified order. Its startup marker appears only
@@ -265,7 +265,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             }
             referenceEngine?.Dispose();
             referenceEngine = null;
-            await Send(channel, new TunReply(true, "", observation, DiagnosticsPort: diagnosticsPort,
+            await Send(channel, new TunReply(true, "", observation, EngineNote: diagnostic.Stages, DiagnosticsPort: diagnosticsPort,
                 EnginePid: engine.ProcessId, Control: control, Reference: reference), boot.Token);
             Task<string[]>? wfp = null;
             while (engine.Running)

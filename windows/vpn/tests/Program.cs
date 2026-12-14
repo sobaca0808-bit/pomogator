@@ -12,6 +12,32 @@ const string Id = "10000000-0000-4000-8000-000000000001"; // Synthetic fixture, 
 const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
+Test("Delayed WinINet confirmation refreshes without rewriting", () => {
+    var before = new ProxyState(1, "", "", "");
+    var target = new DeferredProxy(before);
+    var change = ProxyControl.Prepare(target, 3500);
+    Assert(ProxyControl.TryApply(target, change, target.Refresh, _ => {}));
+    Assert(target.Read() == change.Applied && target.Writes == 1);
+});
+Test("Unchanged RAS is not a successful write", () => {
+    var target = new DeferredProxy(new ProxyState(1, "", "", ""));
+    var change = ProxyControl.Prepare(target, 3500);
+    Assert(!ProxyControl.TryApply(target, change, () => {}, _ => {}));
+    Assert(target.Writes == 1 && target.Read() == change.Before);
+});
+Test("Foreign proxy during refresh is preserved", () => {
+    var foreign = new ProxyState(3, "foreign.invalid", "", "");
+    var target = new DeferredProxy(new ProxyState(1, "", "", ""));
+    var change = ProxyControl.Prepare(target, 3500);
+    Throws(() => ProxyControl.TryApply(target, change, () => target.State = foreign, _ => {}));
+    Assert(ProxyControl.Restore(target, change) == RestoreResult.ChangedElsewhere && target.Read() == foreign);
+});
+Test("Stage markers do not expose arbitrary Xray output", () => {
+    var diagnostic = new TunEngineDiagnostic();
+    diagnostic.Read("PMT_STAGE filters DENIED");
+    diagnostic.Read("PMT_STAGE routes secret");
+    Assert(diagnostic.Stages?.Contains("10013") == true && !diagnostic.Stages.Contains("secret"));
+});
 
 Test("TLS, Cyrillic aliases and case-stable options after reload", () => {
     var profile = Profiles.Parse(Base + "?security=tls&FP=chrome&sni=vpn.example#%D0%A2%D0%B5%D1%81%D1%82");
@@ -912,4 +938,14 @@ sealed class HealthFixture(bool outage) : HttpMessageHandler
         if (outage) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         return new HttpResponseMessage(HttpStatusCode.OK);
     }
+}
+
+sealed class DeferredProxy(ProxyState initial) : IProxySettings
+{
+    public ProxyState State = initial;
+    private ProxyState? pending;
+    public int Writes;
+    public ProxyState Read() => State;
+    public void Write(ProxyState state) { pending = state; Writes++; }
+    public void Refresh() { State = pending ?? State; }
 }

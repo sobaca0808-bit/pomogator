@@ -79,6 +79,11 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
         }
     }
 
+    internal static void Refresh()
+    {
+        if (!Notify(IntPtr.Zero, 39, IntPtr.Zero, 0) || !Notify(IntPtr.Zero, 37, IntPtr.Zero, 0)) Fail();
+    }
+
     public void Write(ProxyState state)
     {
         // Bypass/PAC values are observed to detect external changes. Only flags and server are changed.
@@ -90,7 +95,7 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
         try
         {
             if (!InternetSetOption(IntPtr.Zero, PerConnectionOption, ref list, list.Size)) Fail();
-            if (!Notify(IntPtr.Zero, 39, IntPtr.Zero, 0) || !Notify(IntPtr.Zero, 37, IntPtr.Zero, 0)) Fail();
+            Refresh();
         }
         finally
         {

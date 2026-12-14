@@ -55,18 +55,34 @@ internal sealed class SystemProxy
     internal bool Active => active != null;
     internal bool HasRecovery => File.Exists(LocalData.Recovery);
 
-    internal void Enable(int port)
+    internal void Enable(int port, Action<string> log)
     {
         if (active != null || HasRecovery)
             throw new VpnError("Сначала обработайте сохранённую запись восстановления прокси.");
         var connection = RasProxyScope.Active();
-        if (connection != null && new WinInet().Read().InUse)
-            throw new VpnError("В Windows уже активен прокси LAN. Освободите его в запустившей программе.");
+        var lan = new WinInet();
+        var priorLan = lan.Read();
+        if (priorLan.InUse || WinInet.ReadEffective().InUse)
+            throw new VpnError("Обнаружен действующий прокси или PAC текущего пользователя. Чужие настройки сохранены.");
+        log("WinINet · " + (connection == null ? "LAN" : "PPPoE / RAS") +
+            (TunWindows.Administrator() ? " · повышенные права" : " · права пользователя"));
         var settings = new WinInet(connection);
         var recovery = ProxyControl.Prepare(settings, port) with { Connection = connection };
-        LocalData.Save(LocalData.Recovery, recovery);
-        active = recovery;
-        ProxyControl.Apply(settings, recovery);
+        bool ApplyScope(WinInet target, ProxyRecovery record)
+        {
+            if (RasProxyScope.Active() != connection) throw new VpnError("Подключение RAS изменилось до записи.");
+            LocalData.Save(LocalData.Recovery, record);
+            active = record;
+            return ProxyControl.TryApply(target, record, WinInet.Refresh, log);
+        }
+        if (ApplyScope(settings, recovery)) return;
+        if (connection == null || settings.Read() != recovery.Before || lan.Read() != priorLan ||
+            WinInet.ReadEffective().InUse || RasProxyScope.Active() != connection)
+            throw new VpnError("WinINet не применил прокси. Безопасный переход на настройки LAN невозможен.");
+        log("PPPoE · запись RAS не изменила параметры. Проверяем LAN текущего пользователя по схеме 0.2.0.");
+        var backup = ProxyControl.Prepare(lan, port) with { ActiveRas = connection };
+        if (backup.Before != priorLan || !ApplyScope(lan, backup))
+            throw new VpnError("WinINet не подтвердил запись LAN. Проверьте управление прокси политиками Windows.");
     }
 
     internal static bool AnyInUse()
@@ -77,7 +93,7 @@ internal sealed class SystemProxy
     }
 
     internal bool ScopeChanged => active != null &&
-        !string.Equals(active.Connection, RasProxyScope.Active(), StringComparison.OrdinalIgnoreCase);
+        !string.Equals(active.ActiveRas ?? active.Connection, RasProxyScope.Active(), StringComparison.OrdinalIgnoreCase);
 
     internal static HttpClient Client(int port)
     {

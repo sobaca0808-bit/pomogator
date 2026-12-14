@@ -15,7 +15,7 @@ public sealed record ProxyState(uint Flags, string Server, string Bypass, string
     internal ProxyState ForLoopback(int port) => this with { Flags = Direct | ExplicitProxy, Server = $"127.0.0.1:{port}" };
 }
 
-public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null);
+public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null);
 
 public enum RestoreResult { Restored, AlreadyRestored, ChangedElsewhere }
 
@@ -61,11 +61,26 @@ public static class ProxyControl
     // The caller holds an exclusive per-user lock and has saved an encrypted recovery record.
     public static void Apply(IProxySettings settings, ProxyRecovery recovery)
     {
-        if (settings.Read() != recovery.Before)
-            throw new VpnError("Настройки прокси изменились после проверки. Повторите подключение.");
-        settings.Write(recovery.Applied);
-        if (settings.Read() != recovery.Applied)
-            throw new VpnError("Windows не подтвердила настройки системного прокси. Проверьте параметры Windows.");
+        if (!TryApply(settings, recovery, () => {}, _ => {}))
+            throw new VpnError("WinINet вернул прежние параметры после записи.");
+    }
+
+    // Only a verified no-op can authorize trying another settings scope.
+    public static bool TryApply(IProxySettings settings, ProxyRecovery change, Action refresh, Action<string> log)
+    {
+        if (settings.Read() != change.Before)
+            throw new VpnError("Настройки прокси изменились после проверки. Запись отменена.");
+        settings.Write(change.Applied);
+        for (int i = 0; i < 4; i++)
+        {
+            var value = settings.Read();
+            if (value == change.Applied) { log("WinINet подтвердил запись, чтение №" + (i + 1)); return true; }
+            if (value != change.Before)
+                throw new VpnError($"WinINet вернул другие параметры. Флаги {value.Flags}, адрес совпал: {value.Server == change.Applied.Server}, обход совпал: {value.Bypass == change.Applied.Bypass}, PAC совпал: {value.Pac == change.Applied.Pac}. Запись остановлена.");
+            if (i == 0) { log("WinINet вернул прежнее значение. Обновляем параметры Windows."); refresh(); }
+            if (i < 3) Thread.Sleep(100 << i);
+        }
+        return false;
     }
 
     public static RestoreResult Restore(IProxySettings settings, ProxyRecovery recovery)

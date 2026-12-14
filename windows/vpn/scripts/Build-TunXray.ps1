@@ -21,6 +21,13 @@ $patch = Join-Path $WorkDirectory $patchName
 $content = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $patchName))
 [IO.File]::WriteAllText($patch, $content.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
 git -C $source apply --index $patch
+$ppp = Join-Path $WorkDirectory 'xray-ppp.patch'
+$delta = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'xray-ppp.patch'))
+[IO.File]::WriteAllText($ppp, $delta.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+git -C $source apply --index $ppp
+gofmt -w (Join-Path $source 'proxy/tun/pomogator_windows.go') (Join-Path $source 'proxy/tun/pomogator_windows_test.go') (Join-Path $source 'proxy/tun/tun_windows.go')
+git -C $source add proxy/tun
+Copy-Item $ppp $Destination
 $tree = git -C $source write-tree
 
 $buildEnv = @{
@@ -51,7 +58,7 @@ try {
         'xray-tun.exe: modified Xray-core under the Mozilla Public License 2.0.'
         "Upstream: https://github.com/XTLS/Xray-core/tree/$commit"
         "Patched Git tree: $tree"
-        'Corresponding source: XRAY-TUN-SOURCE.zip. Changes: xray-tun-peer.patch.'
+        'Corresponding source: XRAY-TUN-SOURCE.zip. Changes: xray-tun-peer.patch and xray-ppp.patch, gofmt.'
         'License: XRAY-LICENSE.txt. The stock proxy binary xray.exe is from the upstream release.'
         "Toolchain: Go 1.27.3, GOOS=windows, GOARCH=amd64, GOAMD64=v1, CGO_ENABLED=0."
     ) | Set-Content -Encoding utf8 (Join-Path $Destination 'XRAY-TUN-NOTICE.txt')
