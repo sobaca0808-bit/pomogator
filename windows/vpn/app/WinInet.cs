@@ -32,6 +32,39 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
         internal IntPtr Bypass;
     }
 
+    [DllImport("wininet.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr InternetOpenW(string agent, uint access, IntPtr server, IntPtr bypass, uint flags);
+    [DllImport("wininet.dll", EntryPoint = "InternetQueryOptionW", SetLastError = true)]
+    private static extern bool QuerySession(IntPtr session, uint option, IntPtr buffer, ref uint size);
+    [DllImport("wininet.dll")]
+    private static extern bool InternetCloseHandle(IntPtr session);
+
+    // Independent PRECONFIG session. Query its loaded INTERNET_PROXY_INFO before
+    // opening any network socket. A direct session must never satisfy the check.
+    internal static System.Net.WebProxy SessionProxy(int port)
+    {
+        _ = ProxyControl.VerifiedWindowsProxy(ReadEffective(), port);
+        var session = InternetOpenW("PomogatorVpn", 0, IntPtr.Zero, IntPtr.Zero, 0);
+        if (session == IntPtr.Zero) Fail();
+        try
+        {
+            uint size = 0;
+            QuerySession(session, 38, IntPtr.Zero, ref size);
+            if (size < 3 * IntPtr.Size || size > 1048576) Fail();
+            var buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (!QuerySession(session, 38, buffer, ref size)) Fail();
+                var access = Marshal.ReadInt32(buffer);
+                if (access != 3) throw new VpnError($"WinINet PRECONFIG не выбрал прокси (тип {access}).", Check.Https);
+                string Field(int n) => Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, n * IntPtr.Size)) ?? "";
+                return ProxyControl.VerifiedWindowsProxy(new ProxyState(ProxyState.ExplicitProxy, Field(1), Field(2), ""), port);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { InternetCloseHandle(session); }
+    }
+
     internal static ProxyState ReadEffective()
     {
         var options = new EffectiveOptions();

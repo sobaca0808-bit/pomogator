@@ -136,10 +136,7 @@ internal sealed class SystemProxy
     {
         // Read the active LAN/RAS settings afresh. Environment variables and cached .NET
         // discovery cannot change the selected endpoint, and a bypass cannot dial directly.
-        _ = ProxyControl.VerifiedWindowsProxy(WinInet.ReadEffective(), port);
-#pragma warning disable SYSLIB0014
-        var windows = WebRequest.GetSystemWebProxy();
-#pragma warning restore SYSLIB0014
+        var windows = WinInet.SessionProxy(port);
         var handler = new SocketsHttpHandler { Proxy = windows, UseProxy = true, AllowAutoRedirect = false,
             UseCookies = false, ConnectCallback = async (context, token) =>
         {

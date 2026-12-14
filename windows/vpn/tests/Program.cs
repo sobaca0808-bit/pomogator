@@ -771,10 +771,7 @@ if (!string.IsNullOrWhiteSpace(executable))
             try
             {
                 system.Enable(portProbe, _ => {});
-                _ = ProxyControl.VerifiedWindowsProxy(WinInet.ReadEffective(), portProbe);
-#pragma warning disable SYSLIB0014
-                var selectedProxy = WebRequest.GetSystemWebProxy();
-#pragma warning restore SYSLIB0014
+                var selectedProxy = WinInet.SessionProxy(portProbe);
                 var target = new Uri($"https://192.0.2.77:{destinationPort}/system");
                 Assert(selectedProxy.GetProxy(target) == new Uri($"http://127.0.0.1:{portProbe}/"));
                 using var auto = new HttpClient(new HttpClientHandler {
