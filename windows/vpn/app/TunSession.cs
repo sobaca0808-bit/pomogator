@@ -213,12 +213,12 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 int referencePort;
                 do { referencePort = Xray.FreePort(); } while (referencePort == linkPort);
                 var endpoint = referenceEndpoint = PrivateControl(referencePort);
-                var exit = TunConfig.UplinkOutbound(peer, source, uplink, profile);
-                if (mux) exit["mux"] = new { enabled = true, concurrency = 64, xudpConcurrency = -1 };
+                var transportConfig = TunConfig.UplinkOutbound(peer, source, uplink, profile);
+                if (mux) transportConfig["mux"] = new { enabled = true, concurrency = 64, xudpConcurrency = -1 };
                 try
                 {
                     var referenceStart = Xray.StartAsync(image,
-                        TunConfig.Carrier(endpoint, linkPort, linkId, exit),
+                        TunConfig.Carrier(endpoint, linkPort, linkId, transportConfig),
                         endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
                     if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
                     referenceEngine = await referenceStart;

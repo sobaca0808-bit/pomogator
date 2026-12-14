@@ -251,7 +251,7 @@ public partial class MainWindow : Window
         }
 
         var connected = Connection.Active;
-        var editable = !busy && !connected && phase != Phase.Disconnecting;
+        var editable = !labRunning && !busy && !connected && phase != Phase.Disconnecting;
         var selected = Servers.SelectedItem as Profile;
         ActionLabel.Text = phase switch {
             Phase.Connecting => "Отменить", Phase.Connected or Phase.Unstable => "Отключиться",
@@ -259,7 +259,8 @@ public partial class MainWindow : Window
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
         Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null;
-        FilterLab.IsEnabled = Servers.IsEnabled = Modes.IsEnabled = editable;
+        FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
+        Servers.IsEnabled = Modes.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
@@ -271,7 +272,7 @@ public partial class MainWindow : Window
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
-        Repair.IsEnabled = (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
+        Repair.IsEnabled = !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
         EmptyServers.Visibility = ProfilesList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -307,7 +308,53 @@ public partial class MainWindow : Window
         CheckResult.Passed => "✓ пройдено", CheckResult.Failed => "! сбой", _ => "— ожидает"
     });
 
+    private bool labRunning, labCancelled;
+    private async void LabClick(object sender, RoutedEventArgs e)
+    {
+        if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
+        if (TunEgress.UsesQuic(profile)) { ReportProblem("Эксперимент требует профиль TCP."); return; }
+        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE, затем TUN с запросом UAC. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
+        labRunning = true;
+        labCancelled = false;
+        try
+        {
+            foreach (var mode in new[] { LocalMode, SystemMode, TunMode })
+            {
+                if (labCancelled || closeRequested || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) break;
+                mode.IsChecked = true;
+                AddLog("Эксперимент · " + mode.Content);
+                await ConnectAsync(FilterLab);
+                if (closeRequested) return;
+                AddLog("Проверка · " + Status.Text + " · " + TrafficCheck.Text + " · " + SystemCheck.Text);
+                if (Connection.Active) await StopFromUi();
+                if (closeRequested) return;
+                if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery))
+                { AddLog("Проверка прервана: требуется восстановление."); break; }
+            }
+        }
+        catch (Exception error) { if (!closeRequested) ReportProblem(Explain(error)); }
+        finally
+        {
+            if (!closeRequested && Connection.Active) Stop(false);
+            labRunning = false;
+            if (!closeRequested) { original.IsChecked = true; Render(); }
+        }
+        if (!closeRequested)
+        {
+            Detail.Text = "Эксперимент завершён. Подключение выключено. Результаты — в журнале.";
+            ExportClick(sender, e);
+        }
+    }
+
     private async void ConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (labRunning) labCancelled = true;
+        await ConnectAsync(sender);
+    }
+
+    private async Task ConnectAsync(object sender)
     {
         if (Connection.Phase == Phase.Connecting)
         {
@@ -338,17 +385,15 @@ public partial class MainWindow : Window
             });
         }
         var systemMode = WantsSystem;
-        if (systemMode && MessageBox.Show(this,
+        if (!labRunning && systemMode && MessageBox.Show(this,
             (AutoMode.IsChecked != true ? "" : sharing == SharingState.Active ?
                 "Обнаружена раздача ICS. Выбран прокси только для совместимых программ ПК. Телефон не защищён этим режимом. " :
                 sharing == SharingState.Unknown ? "Состояние ICS неизвестно. Авто предлагает прокси только для совместимых программ ПК. " : "") +
             "Включить системный прокси после проверки VLESS? При PPPoE прокси задаётся для LAN текущего пользователя и активного подключения. Исходные параметры сохраняются для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
-        bool lab = tunMode && FilterLab.IsChecked == true;
-        if (lab && MessageBox.Show(this, "Диагностический запуск. Во время поэтапной установки фильтров полной защиты нет. Закройте программы с чувствительным трафиком. Будут выполнены TCP-пробы только до VPN-сервера. Продолжить?",
-            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (tunMode && MessageBox.Show(this,
+        bool lab = tunMode && labRunning;
+        if (!lab && tunMode && MessageBox.Show(this,
             "Запустить TUN с правами администратора? Wintun создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
             "IPv6 будет блокироваться до завершения. Для TUN весь публичный трафик идёт через выбранный VLESS. " +
             "Прямые правила полного профиля применяются в режимах прокси. Во время сеанса могут быть недоступны DNS-запросы через ICS.",
@@ -409,7 +454,7 @@ public partial class MainWindow : Window
                 try
                 {
                     try { verified = await TunPeerSelection.Open(profile, path, AddLog, source.Token); }
-                    catch (NoVerifiedPeer first) when (ProfilesList.Count == 2 && !source.IsCancellationRequested)
+                    catch (NoVerifiedPeer first) when (!labRunning && ProfilesList.Count == 2 && !source.IsCancellationRequested)
                     {
                         AddLog(first.Message);
                         var reserve = ProfilesList.First(p => !ReferenceEquals(p, profile));
@@ -538,7 +583,8 @@ public partial class MainWindow : Window
             repaired = false;
             Detail.Text = tunMode ? "IPv4 идёт через туннель. IPv6 в этом сеансе блокируется." :
                 $"HTTP 127.0.0.1:{port}" + (socksPort is { } sock ? $"   ·   SOCKS 127.0.0.1:{sock}" : "");
-            _ = CheckExternalIp(core, health.Token);
+            if (labRunning) await CheckExternalIp(core, health.Token);
+            else _ = CheckExternalIp(core, health.Token);
         }
         catch (Exception) when (source.IsCancellationRequested)
         {
@@ -674,6 +720,8 @@ public partial class MainWindow : Window
                 "Внешний IP: " + ip + (comparable == null ? "" : comparable == ip
                     ? " · совпадает с проверкой через локальный VLESS."
                     : " · результат через локальный VLESS отличается.");
+            if (labRunning) AddLog("IP · " + (ip == null ? "недоступен" : beforeIp == null ? "получен" :
+                beforeIp == ip ? "совпадает с исходным" : "отличается от исходного"));
             if (beforeIp != null) ipStatus += " До подключения: " + beforeIp + (ip == beforeIp ? " · IP не изменился." : "");
             Render();
         }
@@ -1053,7 +1101,7 @@ public partial class MainWindow : Window
 
     internal void AddLog(string message)
     {
-        if (journal.Count >= 200) journal.Dequeue();
+        if (journal.Count >= 500) journal.Dequeue();
         journal.Enqueue(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz") + " " + message);
         LogBox.Text = string.Join(Environment.NewLine, journal);
         LogBox.ScrollToEnd();
