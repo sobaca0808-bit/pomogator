@@ -57,6 +57,21 @@ try {
     $label = 'pomogator-tun-' + $tree.Substring(0, 12)
     go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w -X github.com/xtls/xray-core/core.build=$label" -o (Join-Path $Destination 'xray-tun.exe') ./main
 
+    # Exercise the PPP policy on an Ethernet runner in an isolated CI image.
+    # This binary is outside Destination and is never part of the package.
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $file = Join-Path $source 'proxy/tun/pomogator_windows.go'
+        $original = [IO.File]::ReadAllText($file)
+        $fixture = $original.Replace('if uint64(peer.uplink)>>48 != 23 {','if false {')
+        if ($fixture -eq $original) { throw 'PPP selector not found' }
+        try {
+            [IO.File]::WriteAllText($file, $fixture, [Text.UTF8Encoding]::new($false))
+            go build -mod=readonly -trimpath -buildvcs=false -o (Join-Path $env:RUNNER_TEMP 'ppp-policy-test.exe') ./main
+        } finally {
+            [IO.File]::WriteAllText($file, $original, [Text.UTF8Encoding]::new($false))
+        }
+        git -C $source diff --exit-code
+    }
     # The archive contains the exact patched sources, including go.mod, go.sum
     # and the upstream license. The tree does not contain build products.
     git archive --format=zip --prefix=xray-tun/ "--output=$(Join-Path $Destination 'XRAY-TUN-SOURCE.zip')" $tree

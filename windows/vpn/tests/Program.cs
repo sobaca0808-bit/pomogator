@@ -791,6 +791,8 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     Test("Administrator guard rejects a Windows token with the Administrators SID disabled", NativeTunTests.CheckPrivilegeGuard);
     for (var cycle = 1; cycle <= 10; cycle++)
         await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable));
+    if (Environment.GetEnvironmentVariable("POMOGATOR_TEST_PPP") is { } pppImage)
+        await TestAsync("PPP policy on Ethernet: Xray TLS allowed, other executable blocked and access restored", () => PhysicalPeerTests.Run(pppImage));
     await TestAsync("Scoped TUN filter permits a physical TLS peer only to the tunnel transport", () => PhysicalPeerTests.Run(tunnelExecutable));
 }
 Console.WriteLine($"{passed} checks passed.");
