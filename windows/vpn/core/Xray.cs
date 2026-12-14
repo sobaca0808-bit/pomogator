@@ -142,6 +142,8 @@ public sealed class Xray : IDisposable
 
         void RecordExit()
         {
+            // A timed wait alone can drop the final redirected diagnostic on fast exits.
+            if (diagnosticLine != null && process.WaitForExit(500)) process.WaitForExit();
             if (startupExit == null || result.ExitCode is not { } code) return;
             startupExit(code);
         }
