@@ -68,21 +68,31 @@ internal sealed class SystemProxy
             (TunWindows.Administrator() ? " · повышенные права" : " · права пользователя"));
         var settings = new WinInet(connection);
         var recovery = ProxyControl.Prepare(settings, port) with { Connection = connection };
-        bool ApplyScope(WinInet target, ProxyRecovery record)
+        if (connection != null)
         {
-            if (RasProxyScope.Active() != connection) throw new VpnError("Подключение RAS изменилось до записи.");
-            LocalData.Save(LocalData.Recovery, record);
-            active = record;
-            return ProxyControl.TryApply(target, record, WinInet.Refresh, log);
+            var local = ProxyControl.Prepare(lan, port);
+            if (local.Before != priorLan) throw new VpnError("Изменились параметры LAN.");
+            recovery = recovery with { Lan = local };
         }
-        if (ApplyScope(settings, recovery)) return;
-        if (connection == null || settings.Read() != recovery.Before || lan.Read() != priorLan ||
-            WinInet.ReadEffective().InUse || RasProxyScope.Active() != connection)
-            throw new VpnError("WinINet не применил прокси. Безопасный переход на настройки LAN невозможен.");
-        log("PPPoE · запись RAS не изменила параметры. Проверяем LAN текущего пользователя по схеме 0.2.0.");
-        var backup = ProxyControl.Prepare(lan, port) with { ActiveRas = connection };
-        if (backup.Before != priorLan || !ApplyScope(lan, backup))
-            throw new VpnError("WinINet не подтвердил запись LAN. Проверьте управление прокси политиками Windows.");
+        LocalData.Save(LocalData.Recovery, recovery);
+        active = recovery;
+        if (connection == null)
+        {
+            if (RasProxyScope.Active() != null || !ProxyControl.TryApply(lan, recovery, WinInet.Refresh, log))
+                throw new VpnError("Подключение изменилось или Windows не применила прокси.");
+        }
+        else
+        {
+            bool bound = ProxyControl.ApplyPair(lan, settings, recovery, WinInet.Refresh, log,
+                () => RasProxyScope.Active() == connection);
+            if (!bound)
+            {
+                log("PPPoE сохранило прежние параметры. Проверяем наследование через действующий прокси Windows.");
+                active = recovery with { ActiveRas = connection };
+                LocalData.Save(LocalData.Recovery, active);
+            }
+        }
+        WinInet.Refresh();
     }
 
     internal static bool AnyInUse()
@@ -128,17 +138,20 @@ internal sealed class SystemProxy
                 configurationConfirmed = true;
                 if (await InternetHealth.ProbeAsync(system, token) != null) return;
             }
-            catch (VpnError) when (!configurationConfirmed && attempt < 2) { }
-            if (attempt < 2) await Task.Delay(400, token);
+            catch (VpnError) when (!configurationConfirmed && attempt < 2) { WinInet.Refresh(); }
+            if (attempt < 2) await Task.Delay(650, token);
         }
         throw new VpnError("Адрес системного прокси подтверждён, но контрольный HTTPS через него недоступен.", Check.Https);
     }
 
     internal bool ReleaseIfChanged()
     {
-        if (active == null || new WinInet(active.Connection).Read() == active.Applied) return false;
-        active = null;
-        File.Delete(LocalData.Recovery);
+        if (active == null) return false;
+        var expected = active.Lan != null && active.ActiveRas != null ? active.Before : active.Applied;
+        if (new WinInet(active.Connection).Read() == expected &&
+            (active.Lan == null || new WinInet().Read() == active.Lan.Applied)) return false;
+        // The companion scope can still belong to us. Restore it while preserving foreign settings.
+        Restore();
         return true;
     }
 
@@ -146,7 +159,7 @@ internal sealed class SystemProxy
     {
         var record = active ?? (fromDisk ? LocalData.Read<ProxyRecovery>(LocalData.Recovery) : null);
         if (record == null) return RestoreResult.AlreadyRestored;
-        var result = ProxyControl.Restore(new WinInet(record.Connection), record);
+        var result = ProxyControl.RestorePair(new WinInet(record.Connection), new WinInet(), record);
         File.Delete(LocalData.Recovery);
         active = null;
         return result;

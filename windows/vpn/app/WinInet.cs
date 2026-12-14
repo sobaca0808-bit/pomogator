@@ -81,6 +81,9 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
 
     internal static void Refresh()
     {
+        // INTERNET_OPTION_PROXY_SETTINGS_CHANGED broadcasts the new proxy to WinINet sessions.
+        // Old WinINet implementations may only accept SETTINGS_CHANGED and REFRESH.
+        _ = Notify(IntPtr.Zero, 95, IntPtr.Zero, 0);
         if (!Notify(IntPtr.Zero, 39, IntPtr.Zero, 0) || !Notify(IntPtr.Zero, 37, IntPtr.Zero, 0)) Fail();
     }
 

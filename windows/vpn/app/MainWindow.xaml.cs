@@ -173,6 +173,8 @@ public partial class MainWindow : Window
     private string? beforeIp;
 
     private bool repaired;
+    private bool systemCheckFailed;
+    private bool tunBaselinePassed;
     private async void RepairClick(object sender, RoutedEventArgs e)
     {
         if (busy || verifying || closeRequested) return;
@@ -286,8 +288,10 @@ public partial class MainWindow : Window
             ? "  |  " + Uptime(DateTimeOffset.Now - active) : "");
         CoreCheck.Text = CheckText("Xray", Check.Xray);
         ProxyCheck.Text = CheckText("Локальный прокси", Check.Proxy);
-        TrafficCheck.Text = CheckText("HTTPS через VLESS", Check.Https);
-        SystemCheck.Text = "Системный прокси: " + (Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
+        TrafficCheck.Text = tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
+            ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через Wintun", Check.Https)
+            : CheckText("HTTPS через VLESS", Check.Https);
+        SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
         TunCheck.Text = tunStatus;
         ExternalCheck.Text = ipStatus;
         CheckedAt.Text = (lastCheck ?? Connection.ConnectedAt) is { } stamp ? "Последняя проверка: " + stamp.ToLocalTime().ToString("HH:mm:ss") : "Проверок ещё не было.";
@@ -338,7 +342,7 @@ public partial class MainWindow : Window
             (AutoMode.IsChecked != true ? "" : sharing == SharingState.Active ?
                 "Обнаружена раздача ICS. Выбран прокси только для совместимых программ ПК. Телефон не защищён этим режимом. " :
                 sharing == SharingState.Unknown ? "Состояние ICS неизвестно. Авто предлагает прокси только для совместимых программ ПК. " : "") +
-            "Включить системный прокси после проверки VLESS? При отсутствии записи PPPoE будет проверен прокси LAN текущего пользователя. Исходные параметры сохраняются для восстановления.",
+            "Включить системный прокси после проверки VLESS? При PPPoE прокси задаётся для LAN текущего пользователя и активного подключения. Исходные параметры сохраняются для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
         if (tunMode && MessageBox.Show(this,
@@ -351,6 +355,7 @@ public partial class MainWindow : Window
         busy = true;
         lastCheck = null;
         startingTun = tunMode;
+        systemCheckFailed = tunBaselinePassed = false;
         tunObservation = null;
         tunChecks = null;
         tunStage = tunMode ? "подготовка и поиск рабочего маршрута" : null;
@@ -360,6 +365,7 @@ public partial class MainWindow : Window
         healthPolicy = new HealthPolicy();
         Connection.Begin();
         Check? stage = null;
+        bool applyingSystem = false;
         try
         {
             Detail.Text = "Проверка TCP-порта VPN-сервера…";
@@ -416,6 +422,7 @@ public partial class MainWindow : Window
                 recovery = verified.Recovery;
                 peer = verified.Address;
                 baselineProbe = verified.Baseline;
+                tunBaselinePassed = verified.Baseline.Success;
                 checkPort = port = core.Port;
                 socksPort = null;
                 LatencyText.Text = "Сервер выбран по проверенному HTTPS через VLESS.";
@@ -510,6 +517,7 @@ public partial class MainWindow : Window
             stage = null;
             if (systemMode)
             {
+                applyingSystem = true;
                 Detail.Text = "Применяем и проверяем настройки WinINet…";
                 await Task.Run(() => proxy.Enable(checkPort, line => Dispatcher.Invoke(() => AddLog(line))));
                 source.Token.ThrowIfCancellationRequested();
@@ -537,7 +545,8 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            if (((error as VpnError)?.FailedCheck ?? stage) is { } failed) Connection.Record(failed, CheckResult.Failed);
+            if (applyingSystem) systemCheckFailed = true;
+            else if (((error as VpnError)?.FailedCheck ?? stage) is { } failed) Connection.Record(failed, CheckResult.Failed);
             lastCheck = DateTimeOffset.Now;
             if (tunMode)
             {
@@ -835,7 +844,8 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             if (token.IsCancellationRequested || core != process) return;
-            Connection.Record(failedStage, CheckResult.Failed);
+            if (Connection.SystemProxy && failedStage == Check.Https) systemCheckFailed = true;
+            else Connection.Record(failedStage, CheckResult.Failed);
             lastCheck = DateTimeOffset.Now;
             Stop(true, Explain(error) + " Повторите подключение.");
         }
@@ -1068,7 +1078,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.1", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.2", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();

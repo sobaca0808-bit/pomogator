@@ -12,6 +12,43 @@ const string Id = "10000000-0000-4000-8000-000000000001"; // Synthetic fixture, 
 const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
+Test("Dual PPPoE and LAN transaction persists both snapshots and restores twice", () => {
+    var lan = new FakeProxy(new ProxyState(1, "", "<local>", ""));
+    var ras = new FakeProxy(new ProxyState(9, "", "", ""));
+    var change = ProxyControl.Prepare(ras, 3476) with { Connection = "test", Lan = ProxyControl.Prepare(lan, 3476) };
+    Assert(ProxyControl.ApplyPair(lan, ras, change, () => {}, _ => {}, () => true));
+    Assert(ras.State == change.Applied && lan.State == change.Lan!.Applied);
+    var saved = JsonSerializer.Deserialize<ProxyRecovery>(JsonSerializer.Serialize(change))!;
+    Assert(ProxyControl.RestorePair(ras, lan, saved) == RestoreResult.Restored);
+    Assert(ProxyControl.RestorePair(ras, lan, saved) == RestoreResult.AlreadyRestored);
+    Assert(lan.State == change.Lan!.Before && ras.State == change.Before);
+});
+Test("Changing RAS during LAN application rolls back LAN without touching RAS", () => {
+    var lan = new FakeProxy(new ProxyState(1, "", "", ""));
+    var ras = new FakeProxy(lan.State);
+    var change = ProxyControl.Prepare(ras, 3476) with { Connection = "test", Lan = ProxyControl.Prepare(lan, 3476) };
+    Throws(() => ProxyControl.ApplyPair(lan, ras, change, () => {}, _ => {}, () => lan.Writes == 0));
+    Assert(ProxyControl.RestorePair(ras, lan, change) == RestoreResult.Restored);
+    Assert(ras.Writes == 0 && lan.State == change.Lan!.Before);
+});
+Test("External RAS changes survive companion scope recovery", () => {
+    var lan = new FakeProxy(new ProxyState(1, "", "", ""));
+    var ras = new FakeProxy(lan.State);
+    var change = ProxyControl.Prepare(ras, 3476) with { Connection = "test", Lan = ProxyControl.Prepare(lan, 3476) };
+    Assert(ProxyControl.ApplyPair(lan, ras, change, () => {}, _ => {}, () => true));
+    var other = ras.State with { Server = "external.invalid:100" };
+    ras.State = other;
+    Assert(ProxyControl.RestorePair(ras, lan, change) == RestoreResult.ChangedElsewhere);
+    Assert(lan.State == change.Lan!.Before && ras.State == other);
+});
+Test("LAN success cannot confirm a direct effective PPPoE connection", () => {
+    var lan = new FakeProxy(new ProxyState(1, "", "", ""));
+    var ras = new DeferredProxy(lan.State);
+    var change = ProxyControl.Prepare(ras, 3476) with { Connection = "test", Lan = ProxyControl.Prepare(lan, 3476) };
+    Assert(!ProxyControl.ApplyPair(lan, ras, change, () => {}, _ => {}, () => true));
+    Throws(() => ProxyControl.VerifiedWindowsProxy(ras.Read(), 3476));
+    Assert(ProxyControl.RestorePair(ras, lan, change) == RestoreResult.Restored);
+});
 Test("Delayed WinINet confirmation refreshes without rewriting", () => {
     var before = new ProxyState(1, "", "", "");
     var target = new DeferredProxy(before);

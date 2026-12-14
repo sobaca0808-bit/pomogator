@@ -15,7 +15,7 @@ public sealed record ProxyState(uint Flags, string Server, string Bypass, string
     internal ProxyState ForLoopback(int port) => this with { Flags = Direct | ExplicitProxy, Server = $"127.0.0.1:{port}" };
 }
 
-public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null);
+public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null, ProxyRecovery? Lan = null);
 
 public enum RestoreResult { Restored, AlreadyRestored, ChangedElsewhere }
 
@@ -81,6 +81,37 @@ public static class ProxyControl
             if (i < 3) Thread.Sleep(100 << i);
         }
         return false;
+    }
+
+    public static bool ApplyPair(IProxySettings lan, IProxySettings ras, ProxyRecovery plan,
+        Action refresh, Action<string> log, Func<bool> sameConnection)
+    {
+        var local = plan.Lan ?? throw new InvalidOperationException();
+        if (!sameConnection() || ras.Read() != plan.Before || lan.Read() != local.Before)
+            throw new VpnError("Параметры подключения изменились до записи.");
+        if (!TryApply(lan, local, refresh, log))
+            throw new VpnError("Windows не применила прокси LAN.");
+        if (!sameConnection() || lan.Read() != local.Applied)
+            throw new VpnError("Соединение изменилось при настройке LAN.");
+        var state = ras.Read();
+        if (state == plan.Applied) { log("PPPoE унаследовало прокси LAN."); return true; }
+        if (state != plan.Before)
+            throw new VpnError("Настройки PPPoE изменены извне. Перезапись отменена.");
+        log("Применяем идентичный адрес прокси к активному PPPoE.");
+        return TryApply(ras, plan, refresh, log);
+    }
+
+    public static RestoreResult RestorePair(IProxySettings primary, IProxySettings lan, ProxyRecovery plan)
+    {
+        // Restore LAN last. A Windows connection may inherit the LAN state.
+        RestoreResult a, b = RestoreResult.AlreadyRestored;
+        try { a = Restore(primary, plan); }
+        finally { if (plan.Lan is { } local) b = Restore(lan, local); }
+        if (a == RestoreResult.ChangedElsewhere || b == RestoreResult.ChangedElsewhere)
+            return RestoreResult.ChangedElsewhere;
+        if (primary.Read() != plan.Before || plan.Lan is { } saved && lan.Read() != saved.Before)
+            throw new VpnError("Не подтверждено восстановление обеих областей WinINet.");
+        return a == RestoreResult.Restored || b == RestoreResult.Restored ? RestoreResult.Restored : RestoreResult.AlreadyRestored;
     }
 
     public static RestoreResult Restore(IProxySettings settings, ProxyRecovery recovery)
