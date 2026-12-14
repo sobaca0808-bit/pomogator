@@ -399,6 +399,31 @@ internal static class NativeTunTests
                 return state.Ready && !crashDiagnostic.Started ? state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
             }, () => crashed.Running, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150), timeLimit.Token);
             Require(active.Ready, "TUN did not become ready before the simulated crash: " + active.Failure);
+            {
+                var requestBody = RandomNumberGenerator.GetBytes(32768);
+                var responseBody = RandomNumberGenerator.GetBytes(32768);
+                var tcp = AnswerHttps(httpDestination, certificate, tlsHost, requestBody, responseBody, timeLimit.Token, stage =>
+                {
+                    if (stage != "server received request payload") return;
+                    var observed = WindowsLifetime.ReadPeerTcp(reference.ProcessId, uplinkAddress, upstreamPort, uplinkAddress);
+                    const PeerTcp expectedCarrier = PeerTcp.Seen | PeerTcp.Established | PeerTcp.ExpectedSource;
+                    Require(observed.HasValue && (observed.Value & expectedCarrier) == expectedCarrier &&
+                        (observed.Value & (PeerTcp.TunSource | PeerTcp.OtherSource)) == 0,
+                        "Split carrier did not use the expected non-Wintun source.");
+                });
+                using (var http = TunWindows.Http(fixtureId, (_, candidate, _, errors) =>
+                    candidate?.GetCertHashString() == certificate.Thumbprint &&
+                    (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0, requiredHost: tlsHost, pinnedAddress: web))
+                using (var reply = await http.PostAsync(endpoint, new ByteArrayContent(requestBody), timeLimit.Token))
+                {
+                    reply.EnsureSuccessStatusCode();
+                    Require((await reply.Content.ReadAsByteArrayAsync(timeLimit.Token)).SequenceEqual(responseBody),
+                        "TLS response payload did not return through Wintun and VLESS.");
+                }
+                await tcp;
+
+            }
+            Console.WriteLine("PASS Split carrier duplex 32 KiB HTTPS through Wintun and VLESS, verified carrier PID and uplink");
             await doh.CheckThroughWintun(active.Index, dns, timeLimit.Token);
             child!.Kill();
             await child.WaitForExitAsync(timeLimit.Token);
