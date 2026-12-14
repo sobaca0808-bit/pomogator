@@ -743,7 +743,7 @@ if (!string.IsNullOrWhiteSpace(executable))
     var request = new CertificateRequest("CN=localhost", certKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     var names = new SubjectAlternativeNameBuilder();
     names.AddIpAddress(IPAddress.Loopback);
-    names.AddIpAddress(IPAddress.Parse("192.0.2.77"));
+    names.AddIpAddress(IPAddress.Parse("198.51.100.77"));
     request.CertificateExtensions.Add(names.Build());
     using var generated = request.CreateSelfSigned(DateTimeOffset.Now.AddMinutes(-1), DateTimeOffset.Now.AddMinutes(10));
     // Schannel requires an imported key handle for a temporary server certificate on Windows.
@@ -784,7 +784,7 @@ if (!string.IsNullOrWhiteSpace(executable))
             {
                 system.Enable(portProbe, _ => {});
                 var selectedProxy = WinInet.SessionProxy(portProbe);
-                var target = new Uri($"https://192.0.2.77:{destinationPort}/system");
+                var target = new Uri($"https://198.51.100.77:{destinationPort}/fixture");
                 Assert(selectedProxy.GetProxy(target) == new Uri($"http://127.0.0.1:{portProbe}/"));
                 using var auto = new HttpClient(new HttpClientHandler {
                     Proxy = selectedProxy, AllowAutoRedirect = false,
@@ -792,7 +792,9 @@ if (!string.IsNullOrWhiteSpace(executable))
                         candidate?.Thumbprint == certificate.Thumbprint && (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0
                 });
                 var answer = Respond(destination, certificate, 204, deadline.Token);
-                await Xray.VerifyAsync(auto, target, deadline.Token);
+                var transfer = Xray.VerifyAsync(auto, target, deadline.Token);
+                if (await Task.WhenAny(answer, transfer) == answer) await answer;
+                await transfer;
                 await answer;
             }
             finally { if (system.Active) system.Restore(); }
