@@ -41,10 +41,12 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
         {
             var fields = line.Split(' ');
             if (fields.Length != 3) return;
-            var stage = fields[1] switch { "adapter" => "Wintun", "routes" => "маршруты", "ipv4" => "IPv4 и метрика",
+            var stage = fields[1] switch { "adapter" => "Wintun", "routes" => "маршруты", "address" => "IPv4", "metric" => "метрика и MTU",
                 "dns" => "DNS", "filters" => "фильтры TUN", _ => null };
+            if (System.Text.RegularExpressions.Regex.IsMatch(fields[1], @"^WFP/[0-9]{1,20}/(IN|OUT)[46]/(permit|block)/[0-9]{1,3}/[0-9]{1,3}$"))
+                stage = fields[1];
             var status = fields[2] switch { "OK" => "доступен", "DENIED" => "10013", "TIMEOUT" => "тайм-аут", "ERROR" => "ошибка", _ => null };
-            lock (stages) if (stage != null && status != null && stages.Count < 5) stages.Add(stage + " " + status);
+            lock (stages) if (stage != null && status != null && stages.Count < 96) stages.Add(stage + " " + status);
             return;
         }
         sockets?.Read(line);

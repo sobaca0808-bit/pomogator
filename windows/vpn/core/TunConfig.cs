@@ -100,10 +100,32 @@ public static class TunConfig
         return profile with { Host = peer.ToString(), Options = options, Full = null };
     }
 
+    // A one-session VLESS credential only on loopback. The upstream process has
+    // no direct outbound. DNS and application payloads share the same pinned exit.
+    public static object Link(int port, Guid id) => new {
+        tag = "vpn", protocol = "vless", settings = new { vnext = new[] {
+            new { address = "127.0.0.1", port, users = new[] { new { id = id.ToString("D"), encryption = "none" } } }
+        } }
+    };
+
+    public static string Carrier(TunControlEndpoint control, int port, Guid id, object outbound)
+    {
+        if (id == Guid.Empty || port == control.Port || port is < 1 or > 65535) throw new ArgumentException();
+        var (inbound, rule) = ControlRoute(control);
+        return JsonSerializer.Serialize(new {
+            log = new { loglevel = "none" },
+            inbounds = new object[] { inbound, new { listen = "127.0.0.1", port, tag = "carrier", protocol = "vless",
+                settings = new { clients = new[] { new { id = id.ToString("D") } }, decryption = "none" } } },
+            outbounds = new[] { outbound, new { tag = "block", protocol = "blackhole" } },
+            routing = new { rules = new object[] { rule, ControlBlock(),
+                new { type = "field", inboundTag = new[] { "carrier" }, outboundTag = "vpn" } } }
+        });
+    }
+
     public static string Engine(Guid id, IPAddress peer, IPAddress source, string uplink, Profile profile, int readiness,
-        int diagnosticsPort = 0, TunControlEndpoint? control = null) =>
+        int diagnosticsPort = 0, TunControlEndpoint? control = null, object? link = null) =>
         CreateEngine(id, Routes(peer), new[] { "allexceptlan", "[::/0]:all", "misconfigtun" },
-            UplinkOutbound(peer, source, uplink, profile), readiness,
+            link ?? UplinkOutbound(peer, source, uplink, profile), readiness,
             diagnosticsPort: diagnosticsPort > 0 ? diagnosticsPort : null, dnsOverHttps: DnsUpstream, control: control, peer: peer);
 
     public static string PreflightEngine(IPAddress peer, IPAddress source, string uplink, Profile profile, int port) => JsonSerializer.Serialize(new {

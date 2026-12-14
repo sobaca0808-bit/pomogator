@@ -13,7 +13,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Pomogator.Vpn;
 
-internal sealed record TunRequest(string Peer, Profile? Profile, bool Recover, TunBaseline Before);
+internal sealed record TunRequest(string Peer, Profile? Profile, bool Recover, TunBaseline Before, bool Lab = false);
 internal sealed record TunReply(bool Success, string Message, TunObservation? Observation = null, string? EngineNote = null,
     int DiagnosticsPort = 0, int EnginePid = 0, TunControlEndpoint? Control = null,
     int Sequence = 0, string[]? Events = null, TunReference? Reference = null);
@@ -39,13 +39,13 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 
     private static string PipeName(Guid id) => "PomogatorTun-" + id.ToString("N");
 
-    internal async Task StartAsync(Profile profile, CancellationToken token)
+    internal async Task StartAsync(Profile profile, CancellationToken token, bool lab = false)
     {
         PeerPort = profile.Port;
         if (TunWindows.OtherVpn()) throw new VpnError("Найден другой VPN или UBoost. Выберите локальный прокси либо завершите другой VPN самостоятельно.");
         if (File.Exists(LocalData.TunRecovery) || !TunWindows.Vacant(Record)) throw new VpnError("Имя или идентификатор интерфейса TUN уже занят.");
         LocalData.Save(LocalData.TunRecovery, Record);
-        await Exchange(new TunRequest(Record.Peer, profile with { Full = null }, false, Record.Before), token);
+        await Exchange(new TunRequest(Record.Peer, profile with { Full = null }, false, Record.Before, lab), token);
     }
 
     internal async Task RestoreAsync(CancellationToken token)
@@ -75,7 +75,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         { throw new VpnError("Запрос прав администратора для TUN отменён."); }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(68));
+        deadline.CancelAfter(TimeSpan.FromSeconds(110));
         try
         {
             var pending = pipe.WaitForConnectionAsync(deadline.Token);
@@ -96,7 +96,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             if (!request.Recover) stopNotice = ReadStop(pipe);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        { throw new VpnError("Помощник TUN не ответил за 68 секунд."); }
+        { throw new VpnError("Помощник TUN не ответил за 110 секунд."); }
     }
 
     internal async Task<string[]?> SampleEvents(CancellationToken token)
@@ -158,7 +158,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     {
         if (!TunWindows.Administrator() || !TunWindows.SupportsWindows) return 1;
         using var channel = new NamedPipeClientStream(".", PipeName(id), PipeDirection.InOut, PipeOptions.Asynchronous);
-        using var boot = new CancellationTokenSource(TimeSpan.FromSeconds(64));
+        using var boot = new CancellationTokenSource(TimeSpan.FromSeconds(106));
         TunRecovery? record = null;
         Xray? engine = null;
         Xray? referenceEngine = null;
@@ -203,23 +203,36 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             var image = Path.Combine(AppContext.BaseDirectory, TunConfig.Executable);
             TunReference? reference = null;
             TunControlEndpoint? referenceEndpoint = null;
-            try
+            var linkId = Guid.NewGuid();
+            int linkPort = Xray.FreePort();
+            bool mux = profile.Transport == "raw" && profile.Option("flow") == "";
+            for (int attempt = 0; ; attempt++)
             {
-                int referencePort = Xray.FreePort();
+                int referencePort;
+                do { referencePort = Xray.FreePort(); } while (referencePort == linkPort);
                 var endpoint = referenceEndpoint = PrivateControl(referencePort);
-                var referenceStart = Xray.StartAsync(image,
-                    TunConfig.ReferenceEngine(peer, source, uplink, profile, endpoint),
-                    endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
-                if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
-                referenceEngine = await referenceStart;
-                var probe = TunConnectivity.CheckControl(endpoint, referenceEngine.ProcessId, alive.Token);
-                if (await Task.WhenAny(probe, runtime) == runtime) alive.Cancel();
-                reference = new(await probe);
-            }
-            catch (VpnError error)
-            {
-                reference = new(new(false, "не подтверждён запуск контрольного Xray · этап " +
-                    (error.FailedCheck?.ToString() ?? "запуск"), 0));
+                var exit = TunConfig.UplinkOutbound(peer, source, uplink, profile);
+                if (mux) exit["mux"] = new { enabled = true, concurrency = 64, xudpConcurrency = -1 };
+                try
+                {
+                    var referenceStart = Xray.StartAsync(image,
+                        TunConfig.Carrier(endpoint, linkPort, linkId, exit),
+                        endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
+                    if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
+                    referenceEngine = await referenceStart;
+                    var probe = TunConnectivity.CheckControl(endpoint, referenceEngine.ProcessId, alive.Token);
+                    if (await Task.WhenAny(probe, runtime) == runtime) alive.Cancel();
+                    reference = new(await probe);
+                    if (!reference.Before.Success || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
+                        throw new VpnError("Не подтверждён независимый канал VLESS до установки TUN.");
+                    break;
+                }
+                catch (VpnError) when (mux && attempt == 0 && !alive.IsCancellationRequested)
+                {
+                    referenceEngine?.Dispose();
+                    referenceEngine = null;
+                    mux = false;
+                }
             }
 
             alive.Token.ThrowIfCancellationRequested();
@@ -234,11 +247,11 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             do { controlPort = Xray.FreePort(); } while (controlPort == port || controlPort == diagnosticsPort);
             var control = PrivateControl(controlPort);
             launchingTun = true;
-            var config = TunConfig.Engine(id, peer, source, uplink, profile, port, diagnosticsPort, control);
+            var config = TunConfig.Engine(id, peer, source, uplink, profile, port, diagnosticsPort, control, TunConfig.Link(linkPort, linkId));
             var start = Xray.StartAsync(image, config, port,
-                alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: 24,
+                alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: request.Lab ? 50 : 24,
                 diagnosticLine: diagnostic.Read, startupExit: diagnostic.Exited,
-                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true);
+                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true, filterLab: request.Lab);
             if (await Task.WhenAny(start, runtime) == runtime) alive.Cancel();
             engine = await start;
             // Xray starts tagged listeners in unspecified order. Its startup marker appears only
@@ -249,7 +262,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 return observation = state.Ready && !diagnostic.Started ?
                     state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
             }, () => engine.Running,
-                TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(300), alive.Token);
+                TimeSpan.FromSeconds(request.Lab ? 45 : 10), TimeSpan.FromMilliseconds(300), alive.Token);
             if (await Task.WhenAny(wait, runtime) == runtime) alive.Cancel();
             observation = await wait;
             if (observation.Failure is { } failure)
@@ -263,12 +276,14 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 if (await Task.WhenAny(probe, runtime) == runtime) alive.Cancel();
                 reference = reference with { After = await probe };
             }
-            referenceEngine?.Dispose();
-            referenceEngine = null;
-            await Send(channel, new TunReply(true, "", observation, EngineNote: diagnostic.Stages, DiagnosticsPort: diagnosticsPort,
+            if (referenceEngine is not { Running: true } || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
+                throw new VpnError("Транспорт VLESS остановлен.");
+            var note = (mux ? "Отдельный VLESS с Mux" : "Отдельный VLESS без Mux") +
+                (request.Lab ? " · пошаговый эксперимент" : " · единая транзакция") + " · " + diagnostic.Stages;
+            await Send(channel, new TunReply(true, "", observation, EngineNote: note, DiagnosticsPort: diagnosticsPort,
                 EnginePid: engine.ProcessId, Control: control, Reference: reference), boot.Token);
             Task<string[]>? wfp = null;
-            while (engine.Running)
+            while (engine.Running && referenceEngine.Running)
             {
                 if (await Task.WhenAny(runtime, Task.Delay(250)) != runtime) continue;
                 if (!runtime.IsCompletedSuccessfully || runtime.Result <= 0) return 0;
@@ -309,7 +324,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                     var message = launchingTun && engine == null && error is VpnError ?
                         "Ядро Xray не завершило запуск Wintun. Подробности в отчёте." :
                         error is VpnError ? error.Message : "Windows отклонила TUN. Код 0x" + error.HResult.ToString("X8") + ".";
-                    await Send(channel, new TunReply(false, message, observation, diagnostic.Description), boot.Token);
+                    await Send(channel, new TunReply(false, message, observation, diagnostic.Description + " " + diagnostic.Stages), boot.Token);
                 }
             }
             catch { }

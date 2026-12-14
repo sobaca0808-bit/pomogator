@@ -259,7 +259,7 @@ public partial class MainWindow : Window
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
         Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null;
-        Servers.IsEnabled = Modes.IsEnabled = editable;
+        FilterLab.IsEnabled = Servers.IsEnabled = Modes.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
@@ -345,6 +345,9 @@ public partial class MainWindow : Window
             "Включить системный прокси после проверки VLESS? При PPPoE прокси задаётся для LAN текущего пользователя и активного подключения. Исходные параметры сохраняются для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
+        bool lab = tunMode && FilterLab.IsChecked == true;
+        if (lab && MessageBox.Show(this, "Диагностический запуск. Во время поэтапной установки фильтров полной защиты нет. Закройте программы с чувствительным трафиком. Будут выполнены TCP-пробы только до VPN-сервера. Продолжить?",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (tunMode && MessageBox.Show(this,
             "Запустить TUN с правами администратора? Wintun создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
             "IPv6 будет блокироваться до завершения. Для TUN весь публичный трафик идёт через выбранный VLESS. " +
@@ -455,7 +458,7 @@ public partial class MainWindow : Window
                 tunStage = "запуск Wintun и подтверждение параметров Windows";
                 Detail.Text = "Ожидание интерфейса, IPv4-адреса, маршрутов и DNS Wintun…";
                 tun = new TunSession(recovery);
-                try { await tun.StartAsync(profile, source.Token); }
+                try { await tun.StartAsync(profile, source.Token, lab); }
                 finally
                 {
                     tunEngineNote = tun.EngineNote;
@@ -1078,7 +1081,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.2", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.3", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();

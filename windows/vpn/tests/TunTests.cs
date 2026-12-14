@@ -121,7 +121,10 @@ internal static class NativeTunTests
         do { referencePort = Xray.FreePort(); } while (referencePort == readiness || referencePort == controlPort ||
             referencePort == diagnosticsPort || referencePort == upstreamPort);
         var referenceEndpoint = control with { Port = referencePort };
-        using var reference = await Xray.StartAsync(executable, TunConfig.ReferenceEngine(referenceEndpoint, outbound),
+        var linkId = Guid.NewGuid();
+        int linkPort;
+        do { linkPort = Xray.FreePort(); } while (new[] { readiness, referencePort, diagnosticsPort, controlPort, upstreamPort }.Contains(linkPort));
+        using var reference = await Xray.StartAsync(executable, TunConfig.Carrier(referenceEndpoint, linkPort, linkId, outbound),
             referencePort, timeLimit.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback);
         const string tlsHost = "tls-fixture.test";
         using var certificate = CreateCertificate(tlsHost);
@@ -382,7 +385,7 @@ internal static class NativeTunTests
         using var trustedLeaf = new X509Certificate2(dohCertificate.RawData);
         using var roots = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         roots.Open(OpenFlags.ReadWrite);
-        var dohConfig = TunConfig.CreateEngine(fixtureId, fixtureRoutes, filters, outbound, readiness, dnsTarget,
+        var dohConfig = TunConfig.CreateEngine(fixtureId, fixtureRoutes, filters, TunConfig.Link(linkPort, linkId), readiness, dnsTarget,
             dnsOverHttps: $"https://{DohFixture.Host}/dns-query", control: control, peer: uplinkAddress);
         roots.Add(trustedLeaf);
         try

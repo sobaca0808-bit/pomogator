@@ -35,6 +35,13 @@ gofmt -w (Join-Path $source 'proxy/tun/pomogator_windows_test.go')
 git -C $source add proxy/tun
 Copy-Item $ale $Destination
 Copy-Item $ppp $Destination
+$isolation = Join-Path $WorkDirectory 'xray-isolation.patch'
+$delta = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'xray-isolation.patch'))
+[IO.File]::WriteAllText($isolation, $delta.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+git -C $source apply --index $isolation
+gofmt -w (Join-Path $source 'proxy/tun/tun_windows_wfp.go') (Join-Path $source 'proxy/tun/tun_windows.go')
+git -C $source add proxy/tun
+Copy-Item $isolation $Destination
 $tree = git -C $source write-tree
 
 $buildEnv = @{
@@ -80,7 +87,7 @@ try {
         'xray-tun.exe: modified Xray-core under the Mozilla Public License 2.0.'
         "Upstream: https://github.com/XTLS/Xray-core/tree/$commit"
         "Patched Git tree: $tree"
-        'Corresponding source: XRAY-TUN-SOURCE.zip. Changes: xray-tun-peer.patch and xray-ppp.patch, gofmt, xray-ale.patch, gofmt.'
+        'Corresponding source: XRAY-TUN-SOURCE.zip. Changes: xray-tun-peer.patch and xray-ppp.patch, gofmt, xray-ale.patch, gofmt, xray-isolation.patch, gofmt.'
         'License: XRAY-LICENSE.txt. The stock proxy binary xray.exe is from the upstream release.'
         "Toolchain: Go 1.27.3, GOOS=windows, GOARCH=amd64, GOAMD64=v1, CGO_ENABLED=0."
     ) | Set-Content -Encoding utf8 (Join-Path $Destination 'XRAY-TUN-NOTICE.txt')

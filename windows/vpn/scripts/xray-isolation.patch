@@ -1,0 +1,63 @@
+diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
+index 35778e9..3b98f85 100644
+--- a/proxy/tun/tun_windows.go
++++ b/proxy/tun/tun_windows.go
+@@ -212,5 +212,6 @@ startOver:
+ 			}
+ 		}
+-		ipif, err := t.luid.IPInterface(family)
++		if family == windows.AF_INET && retryTimes == 1 { peer.checkpoint("address") }
++        ipif, err := t.luid.IPInterface(family)
+ 		if err != nil {
+ 			if ignored(family, errors.New("unable to get the interface").Base(err)) {
+@@ -242,5 +243,5 @@ startOver:
+ 		}
+ 		if family == windows.AF_INET && retryTimes == 1 {
+-			peer.checkpoint("ipv4")
++			peer.checkpoint("metric")
+ 		}
+ 		err = t.luid.SetDNS(family, dns, nil)
+diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
+index 6051ba9..ea8aef3 100644
+--- a/proxy/tun/tun_windows_wfp.go
++++ b/proxy/tun/tun_windows_wfp.go
+@@ -5,4 +5,5 @@ package tun
+ import (
+ 	"encoding/binary"
++ "fmt"
+ 	"net/netip"
+ 	"os"
+@@ -437,5 +438,18 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+ 	}
+ 	add := func(layer *windows.GUID, name string, flags, action uint32, weight uint8, conditions ...fwpmFilterCondition0) error {
+-		return addFilter(engine, &sublayer.subLayerKey, layer, "Xray TUN: "+name, flags, action, weight, conditions...)
++		var id uint64
++        err := addFilter(engine, &sublayer.subLayerKey, layer, "Xray TUN: "+name, flags, action, weight, &id, conditions...)
++        if err != nil || os.Getenv("POMOGATOR_FILTER_LAB") != "1" { return err }
++        if err = fwpmResult(procFwpmTransactionCommit0.Call(uintptr(engine))); err != nil { return err }
++        code := "OUT4"
++        switch *layer {
++        case fwpmLayerALEAuthRecvAcceptV4: code="IN4"
++        case fwpmLayerALEAuthConnectV6: code="OUT6"
++        case fwpmLayerALEAuthRecvAcceptV6: code="IN6"
++        }
++        op := "permit"
++        if action == fwpActionBlock { op="block" }
++        peer.checkpoint(fmt.Sprintf("WFP/%d/%s/%s/%d/%d",id,code,op,weight,len(conditions)))
++        return fwpmResult(procFwpmTransactionBegin0.Call(uintptr(engine),0))
+ 	}
+ 
+@@ -641,5 +655,5 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+ }
+ 
+-func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, conditions ...fwpmFilterCondition0) error {
++func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, id *uint64, conditions ...fwpmFilterCondition0) error {
+ 	filter := fwpmFilter0{
+ 		displayData:         fwpmDisplayData0{name: utf16Ptr(name)},
+@@ -654,5 +668,5 @@ func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string
+ 		filter.filterCondition = &conditions[0]
+ 	}
+-	if err := fwpmResult(procFwpmFilterAdd0.Call(uintptr(engine), uintptr(unsafe.Pointer(&filter)), 0, 0)); err != nil {
++	if err := fwpmResult(procFwpmFilterAdd0.Call(uintptr(engine), uintptr(unsafe.Pointer(&filter)), 0, uintptr(unsafe.Pointer(id)))); err != nil {
+ 		return errors.New("FwpmFilterAdd0 failed for ", name).Base(err)
+ 	}

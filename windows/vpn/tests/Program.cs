@@ -283,7 +283,7 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     using var userLock = LocalData.Lock();
     var nativeProxy = new SystemProxy();
     Assert(!nativeProxy.Active && !nativeProxy.HasRecovery);
-    for (int round = 0; round < 2; round++)
+    for (int round = 0; round < 10; round++)
     {
         int selected = Xray.FreePort();
         try
@@ -296,7 +296,7 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
         finally { if (nativeProxy.Active) nativeProxy.Restore(); }
         Assert(!nativeProxy.HasRecovery && windows.Read() == initial);
     }
-    Console.WriteLine("PASS Two production WinINet cycles with encrypted rollback and effective address checks");
+    Console.WriteLine("PASS Ten production WinINet cycles with encrypted rollback and effective address checks");
     passed++;
     passed++;
 }
@@ -693,7 +693,9 @@ if (!string.IsNullOrWhiteSpace(executable))
     });
     await TestAsync("Pinned Xray reports a reset after TCP separately from failed TCP opening", () => CheckOuterReset(executable));
 
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+    for (int localCycle = 1; localCycle <= 10; localCycle++)
+    {
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
     var destination = new TcpListener(IPAddress.Loopback, 0);
     destination.Start();
     var destinationPort = ((IPEndPoint)destination.LocalEndpoint).Port;
@@ -781,6 +783,7 @@ if (!string.IsNullOrWhiteSpace(executable))
     finally { destination.Stop(); }
     Console.WriteLine("PASS Full profile routes probe through VLESS, rejects HTTP 503, detects process termination and restarts");
     passed++;
+    }
 }
 else Console.WriteLine("SKIP Core integration: set POMOGATOR_TEST_XRAY to the pinned binary.");
 

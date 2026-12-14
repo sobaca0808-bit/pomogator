@@ -31,7 +31,7 @@
             </Border>
             <StackPanel VerticalAlignment="Center">
               <TextBlock FontSize="23" FontWeight="SemiBold" Text="ПОМОГАТОР VPN"/>
-              <TextBlock FontSize="12" Foreground="{StaticResource Muted}" Text="Версия 0.4.2"/>
+              <TextBlock FontSize="12" Foreground="{StaticResource Muted}" Text="Версия 0.4.3"/>
             </StackPanel>
           </StackPanel>
         </DockPanel>
@@ -45,6 +45,7 @@
               <RadioButton x:Name="TunMode" Content="VPN-туннель TUN" Checked="ModeChanged" Margin="0,0,0,10"/>
             </WrapPanel>
             <TextBlock x:Name="ModeHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
+            <CheckBox x:Name="FilterLab" Content="Эксперимент PPPoE · пошаговая проверка фильтров TUN" Margin="0,0,0,8"/>
             <CheckBox x:Name="LaunchWithWindows" Content="Запускать приложение в трее вместе с Windows" Click="StartupClick"/>
           </StackPanel>
         </Border>
