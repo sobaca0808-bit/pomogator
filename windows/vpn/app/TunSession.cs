@@ -207,34 +207,21 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             TunControlEndpoint? referenceEndpoint = null;
             var linkId = Guid.NewGuid();
             int linkPort = Xray.FreePort();
-            bool mux = profile.Transport == "raw" && profile.Option("flow") == "";
-            for (int attempt = 0; ; attempt++)
             {
                 int referencePort;
                 do { referencePort = Xray.FreePort(); } while (referencePort == linkPort);
                 var endpoint = referenceEndpoint = PrivateControl(referencePort);
                 var transportConfig = TunConfig.UplinkOutbound(peer, source, uplink, profile);
-                if (mux) transportConfig["mux"] = new { enabled = true, concurrency = 64, xudpConcurrency = -1 };
-                try
-                {
-                    var referenceStart = Xray.StartAsync(image,
-                        TunConfig.Carrier(endpoint, linkPort, linkId, transportConfig),
-                        endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
-                    if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
-                    referenceEngine = await referenceStart;
-                    var probe = TunConnectivity.CheckControl(endpoint, referenceEngine.ProcessId, alive.Token);
-                    if (await Task.WhenAny(probe, runtime) == runtime) alive.Cancel();
-                    reference = new(await probe);
-                    if (!reference.Before.Success || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
-                        throw new VpnError("Не подтверждён независимый канал VLESS до установки TUN.");
-                    break;
-                }
-                catch (VpnError) when (mux && attempt == 0 && !alive.IsCancellationRequested)
-                {
-                    referenceEngine?.Dispose();
-                    referenceEngine = null;
-                    mux = false;
-                }
+                var referenceStart = Xray.StartAsync(image,
+                    TunConfig.Carrier(endpoint, linkPort, linkId, transportConfig),
+                    endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
+                if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
+                referenceEngine = await referenceStart;
+                var probe = TunConnectivity.CheckControl(endpoint, referenceEngine.ProcessId, alive.Token);
+                if (await Task.WhenAny(probe, runtime) == runtime) alive.Cancel();
+                reference = new(await probe);
+                if (!reference.Before.Success || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
+                    throw new VpnError("Не подтверждён независимый канал VLESS до установки TUN.");
             }
 
             alive.Token.ThrowIfCancellationRequested();
@@ -280,7 +267,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             }
             if (referenceEngine is not { Running: true } || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
                 throw new VpnError("Транспорт VLESS остановлен.");
-            var note = (mux ? "Отдельный VLESS с Mux" : "Отдельный VLESS без Mux") +
+            var note = "Отдельный VLESS без Mux" +
                 (request.Lab ? " · пошаговый эксперимент" : " · единая транзакция") + " · " + diagnostic.Stages;
             await Send(channel, new TunReply(true, "", observation, EngineNote: note, DiagnosticsPort: diagnosticsPort,
                 EnginePid: engine.ProcessId, Control: control, Reference: reference, CarrierPid: referenceEngine.ProcessId), boot.Token);

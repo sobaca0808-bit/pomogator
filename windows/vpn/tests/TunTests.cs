@@ -124,8 +124,7 @@ internal static class NativeTunTests
         var linkId = Guid.NewGuid();
         int linkPort;
         do { linkPort = Xray.FreePort(); } while (new[] { readiness, referencePort, diagnosticsPort, controlPort, upstreamPort }.Contains(linkPort));
-        var carrierExit = new Dictionary<string, object>(outbound) { ["mux"] = new { enabled = true, concurrency = 64, xudpConcurrency = -1 } };
-        using var reference = await Xray.StartAsync(executable, TunConfig.Carrier(referenceEndpoint, linkPort, linkId, carrierExit),
+        using var reference = await Xray.StartAsync(executable, TunConfig.Carrier(referenceEndpoint, linkPort, linkId, outbound),
             referencePort, timeLimit.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback);
         const string tlsHost = "tls-fixture.test";
         using var certificate = CreateCertificate(tlsHost);

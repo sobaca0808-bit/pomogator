@@ -263,18 +263,6 @@ Test("Leave proxy changes from another program untouched", () => {
     Assert(ProxyControl.Restore(windows, change) == RestoreResult.ChangedElsewhere && windows.State == foreign && windows.Writes == 1);
 });
 
-if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN") == "1")
-{
-    var tunnelExecutable = Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN_XRAY");
-    if (string.IsNullOrEmpty(tunnelExecutable)) throw new InvalidOperationException("Missing scoped TUN binary for Windows CI.");
-    Test("Administrator guard rejects a Windows token with the Administrators SID disabled", NativeTunTests.CheckPrivilegeGuard);
-    for (var cycle = 1; cycle <= 10; cycle++)
-        await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable));
-    if (Environment.GetEnvironmentVariable("POMOGATOR_TEST_PPP") is { } pppImage)
-        await TestAsync("PPP policy on Ethernet: Xray TLS allowed, other executable blocked and access restored", () => PhysicalPeerTests.Run(pppImage));
-    await TestAsync("Scoped TUN filter permits a physical TLS peer only to the tunnel transport", () => PhysicalPeerTests.Run(tunnelExecutable));
-}
-
 if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_WININET") == "1")
 {
     Assert(RasProxyScope.Active() == null); // CI has no dial-up connections.
@@ -827,6 +815,18 @@ if (!string.IsNullOrWhiteSpace(executable))
     }
 }
 else Console.WriteLine("SKIP Core integration: set POMOGATOR_TEST_XRAY to the pinned binary.");
+
+if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN") == "1")
+{
+    var tunnelExecutable = Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN_XRAY");
+    if (string.IsNullOrEmpty(tunnelExecutable)) throw new InvalidOperationException("Missing scoped TUN binary for Windows CI.");
+    Test("Administrator guard rejects a Windows token with the Administrators SID disabled", NativeTunTests.CheckPrivilegeGuard);
+    for (var cycle = 1; cycle <= 10; cycle++)
+        await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable));
+    if (Environment.GetEnvironmentVariable("POMOGATOR_TEST_PPP") is { } pppImage)
+        await TestAsync("PPP policy on Ethernet: Xray TLS allowed, other executable blocked and access restored", () => PhysicalPeerTests.Run(pppImage));
+    await TestAsync("Scoped TUN filter permits a physical TLS peer only to the tunnel transport", () => PhysicalPeerTests.Run(tunnelExecutable));
+}
 
 Console.WriteLine($"{passed} checks passed.");
 
