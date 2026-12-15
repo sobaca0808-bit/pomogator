@@ -49,6 +49,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
             Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size","8");
             running=true;
             age.Start();
+            Thread.Sleep(350);
             return "PktMon · начата запись "+target+":"+remotePort;
         }
         catch {return "PktMon · запуск недоступен";}

@@ -470,6 +470,7 @@ internal static partial class NativeTunTests
                     await Task.Delay(250,timeLimit.Token);
                     var packet=pairedWatch!.Finish(sourcePort);
                     Console.WriteLine("MONITOR calibration "+packet);
+                    Require(packet.Contains("ответ с данными True") && packet.Contains("ответа True"),"PktMon did not confirm the Wintun reply and ACK");
                     var stages=crashDiagnostic.TakeEvents().SingleOrDefault(e=>e.StartsWith($"FLOW/{sourcePort}/"));
                     Require(received && sourcePort>0 && stages!=null &&
                         new[]{"win-data","dispatch-up","dispatch-down","tun-data","tun-submitted","win-ack-first"}.All(x=>stages.Contains(x)),
