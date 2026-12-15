@@ -47,8 +47,21 @@ internal static class PhysicalPeerTests
                     return state.Ready && !diagnostic.Started ? state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
                 }, () => tunnel.Running, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150), token);
                 Console.WriteLine(diagnostic.Stages);
-                if (diagnostic.Stages == null || diagnostic.Stages.Split(" → ").Length < 6 || (executable.EndsWith("ppp-policy-test.exe") && (!diagnostic.Stages.Contains("Контроль tuple совпадение") || !diagnostic.Stages.Contains("Контроль image совпадение") || !diagnostic.Stages.Contains("Контроль removed доступен") || !diagnostic.Stages.Contains("/OUT4/block/0/32") || !diagnostic.Stages.Contains("/OUT4/block/4/1") || diagnostic.Stages.Contains("10013"))))
-                    throw new InvalidOperationException("Missing TCP phase results");
+                var stages = diagnostic.Stages ?? "";
+                if (stages.Split(" → ").Length < 6) throw new InvalidOperationException("Missing TCP phase results");
+                if (executable.EndsWith("ppp-policy-test.exe"))
+                {
+                    bool native = stages.Contains("Контроль native ");
+                    bool matched = native ? stages.Contains("Контроль native совпадение") : stages.Contains("Контроль image совпадение");
+                    var start = stages.IndexOf("WFP/",StringComparison.Ordinal);
+                    if (!matched || !stages.Contains("Контроль tuple совпадение") ||
+                        stages.Split("Контроль removed доступен").Length-1 != (native ? 4 : 2) ||
+                        !stages.Contains("/OUT4/block/0/32") || !stages.Contains("/OUT4/block/4/1") ||
+                        start<0 || stages[start..].Split(" → ").Any(item=>!item.EndsWith("доступен")))
+                        throw new InvalidOperationException("Transport identity, rollback or active filter verification failed");
+                    if (native && stages.Contains("Контроль image доступен") && !stages.Contains("Старое правило отказ 10013"))
+                        throw new InvalidOperationException("Legacy identity mismatch did not reproduce the peer denial");
+                }
                 if (!observed.Ready)
                     throw new InvalidOperationException("Egress fixture did not confirm its interface, DNS and routes: " + observed.Failure);
                 try

@@ -51,6 +51,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
                 stage = "Контроль " + fields[1];
                 if (fields[1] != "removed" && fields[2] == "DENIED") status = "совпадение";
             }
+            if (fields[1] == "previous") { stage = "Старое правило"; if (fields[2] == "DENIED") status = "отказ 10013"; }
             lock (stages) if (stage != null && status != null && stages.Count < 96) stages.Add(stage + " " + status);
             return;
         }
