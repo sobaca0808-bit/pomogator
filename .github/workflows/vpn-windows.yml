@@ -58,15 +58,16 @@ jobs:
             $broadband = 'PMT-PPPoE-' + [guid]::NewGuid().ToString('N')
             & .\OfflineRas.exe $broadband
             if ($LASTEXITCODE -eq 0) { $env:PMT_OFFLINE_BROADBAND = $broadband }
-            else { Write-Warning "Offline broadband profile unavailable: $LASTEXITCODE" }
+            else { throw "Offline broadband profile unavailable: $LASTEXITCODE" }
             dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             if ($env:PMT_OFFLINE_BROADBAND) {
-              Add-Type -Namespace PMT -Name Cleanup -MemberDefinition '[System.Runtime.InteropServices.DllImport("rasapi32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)] public static extern uint RasDeleteEntryW(string book,string entry);'
-              if ([PMT.Cleanup]::RasDeleteEntryW($null,$broadband) -ne 0) { throw 'Fixture cleanup failed' }
+              & .\OfflineRas.exe $broadband --cleanup
+              $cleanup = $LASTEXITCODE
             }
             Remove-VpnConnection -Name $entry -Force -ErrorAction Stop
+            if ($env:PMT_OFFLINE_BROADBAND -and $cleanup -ne 0) { throw "Fixture cleanup failed ($cleanup)" }
           }
       - name: Verify WPF and tray, render screenshots
         shell: pwsh

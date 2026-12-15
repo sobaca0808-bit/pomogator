@@ -9,10 +9,17 @@
 #include <cstdio>
 #pragma comment(lib, "rasapi32.lib")
 int wmain(int argc, wchar_t** argv) {
-    if (argc!=2 || !GetEnvironmentVariableW(L"GITHUB_ACTIONS",nullptr,0)) return 1;
+    if ((argc!=2 && argc!=3) || !GetEnvironmentVariableW(L"GITHUB_ACTIONS",nullptr,0)) return 1;
     std::wstring name=argv[1];
     if (name.size()!=42 || name.substr(0,10)!=L"PMT-PPPoE-" ||
         name.find_first_not_of(L"0123456789abcdef",10)!=std::wstring::npos) return 2;
+    if(argc==3) {
+        if(wcscmp(argv[2],L"--cleanup")) return 8;
+        DWORD code=RasDeleteEntryW(nullptr,argv[1]);
+        printf("RAS broadband cleanup code %lu\n",code);
+        if(code!=0) return 9;
+        return RasValidateEntryNameW(nullptr,argv[1])==0 ? 0 : 10;
+    }
     if(RasValidateEntryNameW(nullptr,argv[1])!=0) return 3;
     DWORD size=sizeof(RASENTRYW);
     RASENTRYW e={}; e.dwSize=size;
