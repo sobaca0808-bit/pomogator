@@ -895,7 +895,7 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
         finally { directory.Delete(true); }
     }
     for (var cycle = 1; cycle <= 10; cycle++)
-        await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable));
+        await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable,cycle==1));
     await TestAsync("Scoped TUN filter permits a physical TLS peer only to the tunnel transport", () => PhysicalPeerTests.Run(tunnelExecutable));
 }
 

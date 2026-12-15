@@ -45,7 +45,7 @@ internal static class NativeTunTests
         ref SidAndAttributes disabled, uint privilegeCount, IntPtr privileges, uint restrictionCount,
         IntPtr restrictions, out SafeAccessTokenHandle result);
 
-    internal static async Task Run(string executable)
+    internal static async Task Run(string executable, bool trace=false)
     {
         if (!TunWindows.Administrator()) throw new InvalidOperationException("Isolated TUN test requires an administrator.");
         const string id = "10000000-0000-4000-8000-000000000001";
@@ -394,7 +394,7 @@ internal static class NativeTunTests
         {
             using var crashed = await Xray.StartAsync(executable, dohConfig, readiness, timeLimit.Token, Track,
                 WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: 24, diagnosticLine: crashDiagnostic.Read,
-                tunEgress: egress);
+                tunEgress: egress, stageTcp:trace, filterLab:trace);
             var active = await TunReadiness.Wait(() =>
             {
                 var state = TunWindows.Observe(recovery, web);
@@ -413,9 +413,10 @@ internal static class NativeTunTests
                         (observed.Value & (PeerTcp.TunSource | PeerTcp.OtherSource)) == 0,
                         "Split carrier did not use the expected non-Wintun source.");
                 });
+                int sourcePort=0; bool received=false;
                 using (var http = TunWindows.Http(fixtureId, (_, candidate, _, errors) =>
                     candidate?.GetCertHashString() == certificate.Thumbprint &&
-                    (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0, requiredHost: tlsHost, pinnedAddress: web))
+                    (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0, requiredHost: tlsHost, pinnedAddress: web,connected: p=>sourcePort=p,received:()=>received=true))
                 using (var reply = await http.PostAsync(endpoint, new ByteArrayContent(requestBody), timeLimit.Token))
                 {
                     reply.EnsureSuccessStatusCode();
@@ -423,6 +424,15 @@ internal static class NativeTunTests
                         "TLS response payload did not return through Wintun and VLESS.");
                 }
                 await tcp;
+                if(trace)
+                {
+                    await Task.Delay(250,timeLimit.Token);
+                    var stages=crashDiagnostic.TakeEvents().SingleOrDefault(e=>e.StartsWith($"FLOW/{sourcePort}/"));
+                    Require(received && sourcePort>0 && stages!=null &&
+                        new[]{"win-data","dispatch-up","dispatch-down","tun-data"}.All(x=>stages.Contains(x)),
+                        "Missing per-flow evidence: "+stages);
+                    Console.WriteLine("PASS Wintun flow to Windows socket: "+stages);
+                }
 
             }
             Console.WriteLine("PASS Split carrier duplex 32 KiB HTTPS through Wintun and VLESS, verified carrier PID and uplink");

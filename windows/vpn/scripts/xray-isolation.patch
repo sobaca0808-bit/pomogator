@@ -1,5 +1,5 @@
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
-index 59b643b..e18a022 100644
+index 59b643b..d6a7fcf 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
 @@ -3,4 +3,7 @@ package tun
@@ -13,7 +13,7 @@ index 59b643b..e18a022 100644
 @@ -259,4 +262,10 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
  		Writer: writer,
  	}
-+    if pairedLab && destination.Network==net.Network_TCP && destination.Port==443 && (destination.Address.String()=="1.1.1.1" || destination.Address.String()=="8.8.8.8") {
++    if pairedLab && destination.Network==net.Network_TCP && (destination.Address.String()=="198.51.100.10" || (destination.Port==443 && (destination.Address.String()=="1.1.1.1" || destination.Address.String()=="8.8.8.8"))) {
 +        port:=uint16(source.Port)
 +        fmt.Fprintln(os.Stderr,"PMT_FLOW",port,"dispatch")
 +        link.Reader=&pairedReader{Reader:link.Reader,port:port}
@@ -42,7 +42,7 @@ index 59b643b..e18a022 100644
 +    return err
 +}
 diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
-index 35778e9..a443b34 100644
+index 35778e9..4307ff8 100644
 --- a/proxy/tun/tun_windows.go
 +++ b/proxy/tun/tun_windows.go
 @@ -5,4 +5,6 @@ package tun
@@ -95,7 +95,7 @@ index 35778e9..a443b34 100644
 +    remote,local,ip,dir:=2,0,16,"win-"
 +    if back {remote,local,ip,dir=0,2,12,"tun-"}
 +    a:=binary.BigEndian.Uint32(p[ip:])
-+    if (a!=0x01010101 && a!=0x08080808) || binary.BigEndian.Uint16(t[remote:])!=443 {return}
++    if a!=0xc633640a && ((a!=0x01010101 && a!=0x08080808) || binary.BigEndian.Uint16(t[remote:])!=443) {return}
 +    kind:=""
 +    switch {
 +    case t[13]&4!=0: kind="rst"
