@@ -68,8 +68,9 @@ internal static class NativeTunTests
         var httpPort = ((IPEndPoint)httpDestination.LocalEndpoint).Port;
         using var udpDestination = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var dnsPort = ((IPEndPoint)udpDestination.Client.LocalEndPoint!).Port;
-        using var tcpDnsDestination = new TcpListener(IPAddress.Loopback, dnsPort);
+        using var tcpDnsDestination = new TcpListener(IPAddress.Loopback, 0);
         tcpDnsDestination.Start();
+        var tcpDnsPort = ((IPEndPoint)tcpDnsDestination.LocalEndpoint).Port;
         using var timeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
         using var dohCertificate = CreateCertificate(DohFixture.Host);
         await using var doh = new DohFixture(dohCertificate);
@@ -94,11 +95,12 @@ internal static class NativeTunTests
                     } }
                 }
             },
-            outbounds = new object[] { new { tag = "block", protocol = "blackhole" }, Redirect("web", httpPort), Redirect("dns", dnsPort),
+            outbounds = new object[] { new { tag = "block", protocol = "blackhole" }, Redirect("web", httpPort), Redirect("dns", dnsPort), Redirect("dnsTcp", tcpDnsPort),
                 Redirect("doh", doh.Port) },
             routing = new { rules = new object[] {
                 new { type = "field", ip = new[] { webTarget }, port = httpPort.ToString(), network = "tcp", outboundTag = "web" },
-                new { type = "field", ip = new[] { dnsTarget }, port = "53", network = "tcp,udp", outboundTag = "dns" },
+                new { type = "field", ip = new[] { dnsTarget }, port = "53", network = "udp", outboundTag = "dns" },
+                new { type = "field", ip = new[] { dnsTarget }, port = "53", network = "tcp", outboundTag = "dnsTcp" },
                 new { type = "field", domain = new[] { "full:" + DohFixture.Host }, port = "443", network = "tcp", outboundTag = "doh" }
             } }
         });
