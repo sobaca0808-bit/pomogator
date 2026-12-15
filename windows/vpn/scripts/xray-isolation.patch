@@ -58,7 +58,7 @@ index 3b27b86..25d33ec 100644
 +    if w.confirms(0){t.Fatal("acknowledged unsent data")}
 +}
 diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
-index 35778e9..3cd08a2 100644
+index 35778e9..9f11dae 100644
 --- a/proxy/tun/tun_windows.go
 +++ b/proxy/tun/tun_windows.go
 @@ -5,4 +5,6 @@ package tun
@@ -105,7 +105,7 @@ index 35778e9..3cd08a2 100644
 -
 +    var meta traceSegment
 +    var traced bool
-+    if pairedLab {meta,traced=segment(header,true)}
++    if pairedLab {meta,traced=probeSegment(header,true)}
 +    if t.closed {
 +        if traced {meta.mark("tun-closed")}
 +        return windows.ERROR_HANDLE_EOF
@@ -140,7 +140,7 @@ index 35778e9..3cd08a2 100644
 +    return w.sent && !w.confirmed && int32(ack-w.end)>=0
 +}
 +type traceTable struct {sync.Mutex; flows map[traceKey]*traceWindow}
-+func segment(p []byte,back bool)(traceSegment,bool){
++func probeSegment(p []byte,back bool)(traceSegment,bool){
 +    var s traceSegment
 +    if len(p)<40 || p[0]>>4!=4 || p[9]!=6 || binary.BigEndian.Uint16(p[6:])&0x3fff!=0 {return s,false}
 +    h:=int(p[0]&15)*4
@@ -156,7 +156,7 @@ index 35778e9..3cd08a2 100644
 +}
 +func (s traceSegment) mark(label string){fmt.Fprintln(os.Stderr,"PMT_FLOW",s.key.local,label)}
 +func (table *traceTable) fromWindows(p []byte){
-+    s,ok:=segment(p,false); if !ok{return}
++    s,ok:=probeSegment(p,false); if !ok{return}
 +    table.Lock(); defer table.Unlock()
 +    if s.flags&2!=0 {
 +        if table.flows==nil || len(table.flows)>=64 {table.flows=make(map[traceKey]*traceWindow)}

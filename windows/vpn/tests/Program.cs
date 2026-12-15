@@ -315,6 +315,33 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     var windows = new WinInet();
     var initial = windows.Read();
     Assert(!initial.InUse);
+    if (Environment.GetEnvironmentVariable("PMT_DISPOSABLE_RAS") is { } entry &&
+        entry.StartsWith("Помогатор RAS ") && Guid.TryParseExact(entry.Split(' ')[^1],"N",out _))
+    {
+        var named=new WinInet(entry);
+        var plan=ProxyControl.Prepare(named,62004);
+        var stage=plan.Before with {Server=plan.Applied.Server};
+        try
+        {
+            var serverState=named.WriteField(stage,true,Console.WriteLine);
+            Console.WriteLine($"RAS fixture endpoint={serverState==stage}, LAN unchanged={windows.Read()==initial}");
+            if(serverState==stage)
+            {
+                var flagsState=named.WriteField(plan.Applied,false,Console.WriteLine);
+                Console.WriteLine($"RAS fixture enabled={flagsState==plan.Applied}");
+                Assert(flagsState==plan.Applied);
+            }
+            else Assert(serverState==plan.Before);
+        }
+        finally
+        {
+            if(named.Read()==plan.Applied) named.WriteField(stage,false,Console.WriteLine);
+            if(named.Read()==stage) named.WriteField(plan.Before,true,Console.WriteLine);
+        }
+        Assert(windows.Read()==initial && named.Read()==plan.Before);
+        Console.WriteLine("PASS Offline SSTP RAS rollback, LAN unmodified (not PPPoE)");
+        passed++;
+    }
     var change = ProxyControl.Prepare(windows, 62003);
     // Explicit opt-in, reserved for an isolated Windows runner.
     try

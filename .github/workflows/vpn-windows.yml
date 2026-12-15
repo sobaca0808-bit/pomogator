@@ -43,8 +43,16 @@ jobs:
           $env:POMOGATOR_TEST_WININET = '1'
           # CI uses documentation routes, temporary WFP filters and an isolated DoH responder.
           $env:POMOGATOR_TEST_TUN = '1'
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Create an offline, disposable phonebook entry. Never dial it.
+          $entry = 'Помогатор RAS ' + [guid]::NewGuid().ToString('N')
+          Add-VpnConnection -Name $entry -ServerAddress '192.0.2.3' -TunnelType Sstp -Force -ErrorAction Stop
+          try {
+            $env:PMT_DISPOSABLE_RAS = $entry
+            dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-VpnConnection -Name $entry -Force -ErrorAction Stop
+          }
       - name: Verify WPF and tray, render screenshots
         shell: pwsh
         run: dotnet run --project windows/vpn/tests/ui/UiTests.csproj -c Release -- "$env:RUNNER_TEMP/pomogator-vpn-screenshots"
