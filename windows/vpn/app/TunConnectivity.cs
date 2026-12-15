@@ -225,7 +225,17 @@ internal static class TunConnectivity
                 await udp.ConnectAsync(destination, attempt.Token);
                 await udp.SendAsync(query, SocketFlags.None, attempt.Token);
                 var reply = new byte[4096];
-                var length = await udp.ReceiveAsync(reply, SocketFlags.None, attempt.Token);
+                int length;
+                using var first = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token);
+                first.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                try { length = await udp.ReceiveAsync(reply, SocketFlags.None, first.Token); }
+                catch (OperationCanceledException) when (!attempt.IsCancellationRequested)
+                {
+                    // One lost datagram must not consume the whole UDP budget.
+                    // Identical query ID, same verified tunnel and original deadline.
+                    await udp.SendAsync(query, SocketFlags.None, attempt.Token);
+                    length = await udp.ReceiveAsync(reply, SocketFlags.None, attempt.Token);
+                }
                 var answer = TunDns.Read(query, reply.AsSpan(0, length), out var code);
                 if (answer == TunDnsAnswer.Truncated)
                 {
