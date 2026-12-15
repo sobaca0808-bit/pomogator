@@ -23,6 +23,23 @@ Test("RAS binary rollback input stays intact and unknown formats are rejected", 
         Assert(SystemProxy.PatchDirect(other,"127.0.0.1:3210")==null);
     }
 });
+Test("Inactive RAS address is replaced without losing exceptions or opaque bytes", () => {
+    var before = new ProxyState(1,"old:8080","<local>","");
+    using var stream = new MemoryStream();
+    using var writer = new BinaryWriter(stream);
+    writer.Write(70); writer.Write(99); writer.Write(1);
+    foreach(var field in new[]{before.Server,before.Bypass,before.Pac}) {
+        writer.Write(field.Length); writer.Write(Encoding.ASCII.GetBytes(field));
+    }
+    writer.Write(12345);
+    var raw=stream.ToArray();
+    const string server="127.0.0.1:3210";
+    var result=SystemProxy.PatchDirect(raw,server,before)!;
+    Assert(result.Skip(16+server.Length).SequenceEqual(raw.Skip(16+before.Server.Length)));
+    Assert(SystemProxy.PatchDirect(raw,server,before with { Bypass="" })==null);
+    Assert(SystemProxy.PatchDirect(raw[..25],server,before)==null);
+    Assert(SystemProxy.PatchDirect(raw,server,before with { Flags=3 })==null);
+});
 Test("Dual PPPoE and LAN transaction persists both snapshots and restores twice", () => {
     var lan = new FakeProxy(new ProxyState(1, "", "<local>", ""));
     var ras = new FakeProxy(new ProxyState(9, "", "", ""));

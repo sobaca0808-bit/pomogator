@@ -175,21 +175,40 @@ internal sealed class SystemProxy
     // Existing direct-only RAS record. Never create an entry, import LAN data,
     // modify a PAC, or guess an unknown binary layout.
     private const string Connections = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections";
-    internal static byte[]? PatchDirect(byte[] data, string address)
+    internal static byte[]? PatchDirect(byte[] data, string address, ProxyState? before = null)
     {
         if (data.Length is < 24 or > 65536 || BitConverter.ToInt32(data,0) != 70 ||
-            BitConverter.ToInt32(data,8) != 1 || BitConverter.ToInt32(data,12) != 0 ||
-            BitConverter.ToInt32(data,16) != 0 || BitConverter.ToInt32(data,20) != 0 ||
+            BitConverter.ToInt32(data,8) != 1 ||
             !IPEndPoint.TryParse(address, out var peer) || peer.Port == 0 ||
             !peer.Address.Equals(IPAddress.Loopback) || address != peer.ToString()) return null;
+
+        // A disabled manual server and bypass list can remain in DIRECT mode.
+        // Consume each counted string separately. Preserve the bypass and suffix verbatim.
+        int offset = 12;
+        string? ReadField()
+        {
+            if (offset > data.Length-4) return null;
+            int length = BitConverter.ToInt32(data,offset);
+            offset += 4;
+            if (length < 0 || length > data.Length-offset) return null;
+            for (int i=0;i<length;i++) if (data[offset+i] is < 32 or > 126) return null;
+            var value = System.Text.Encoding.ASCII.GetString(data,offset,length);
+            offset += length;
+            return value;
+        }
+        var old = ReadField();
+        var tail = offset;
+        var bypass = ReadField();
+        if (old == null || bypass == null || ReadField() != "" ||
+            before != new ProxyState(1,old,bypass,"") && !(before == null && old == "" && bypass == "")) return null;
         var bytes = System.Text.Encoding.ASCII.GetBytes(address);
-        var result = new byte[data.Length + bytes.Length];
+        var result = new byte[data.Length - old.Length + bytes.Length];
         Array.Copy(data, result, 16);
         BitConverter.GetBytes(unchecked(BitConverter.ToUInt32(data,4)+1u)).CopyTo(result,4);
         BitConverter.GetBytes(3).CopyTo(result,8);
         BitConverter.GetBytes(bytes.Length).CopyTo(result,12);
         bytes.CopyTo(result,16);
-        Array.Copy(data,16,result,16+bytes.Length,data.Length-16);
+        Array.Copy(data,tail,result,16+bytes.Length,data.Length-tail);
         return result;
     }
 
@@ -199,12 +218,18 @@ internal sealed class SystemProxy
     private bool ApplyDirect(ProxyRecovery plan, Action<string> log)
     {
         var name = plan.Connection!;
-        if (Reserved(name) || plan.Before != new ProxyState(1,"","","") ||
-            RasProxyScope.Active()!=name || new WinInet(name).Read()!=plan.Before ||
-            new WinInet().Read()!=plan.Lan!.Applied || WinInet.ReadEffective().InUse) return false;
+        bool Skip(string reason) { log("RAS · резервная запись пропущена · " + reason); return false; }
+        if (Reserved(name)) return Skip("служебное имя");
+        if (plan.Before.Flags != 1 || plan.Before.Pac.Length != 0) return Skip("непрямой режим либо PAC");
+        if (RasProxyScope.Active()!=name || new WinInet(name).Read()!=plan.Before)
+            return Skip("активное подключение изменилось");
+        if (new WinInet().Read()!=plan.Lan!.Applied) return Skip("LAN изменена");
+        if (WinInet.ReadEffective().InUse) return Skip("Windows уже выбрала прокси");
+        log($"RAS · сохранён адрес {plan.Before.Server.Length>0}, список исключений {plan.Before.Bypass.Length>0}");
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Connections,true);
-        if (key?.GetValue(name) is not byte[] original || PatchDirect(original,plan.Applied.Server) is not byte[] installed)
-        { log("RAS · нет совместимой отдельной записи профиля. Изменения не внесены."); return false; }
+        if (key?.GetValue(name) is not byte[] original) return Skip("нет отдельной двоичной записи по имени RAS");
+        if (PatchDirect(original,plan.Applied.Server,plan.Before) is not byte[] installed)
+            return Skip("формат профиля или поля не совпали с WinINet");
         var pending = plan with { Legacy=false, RasOriginal=original, RasInstalled=installed };
         LocalData.Save(LocalData.Recovery,pending);
         active = pending;
@@ -256,11 +281,11 @@ internal sealed class SystemProxy
         if (record.RasInstalled != null)
         {
             try { UndoDirect(record); }
-            finally { ProxyControl.Restore(new WinInet(),record.Lan!); }
+            finally { result = ProxyControl.Restore(new WinInet(),record.Lan!); }
             if (primary.Read()!=record.Before) throw new VpnError("Windows не подтвердила откат PPPoE.");
             File.Delete(LocalData.Recovery);
             active=null;
-            return RestoreResult.Restored;
+            return result == RestoreResult.ChangedElsewhere ? result : RestoreResult.Restored;
         }
         try
         {
