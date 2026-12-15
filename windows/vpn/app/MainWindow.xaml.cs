@@ -308,7 +308,7 @@ public partial class MainWindow : Window
         CheckResult.Passed => "✓ пройдено", CheckResult.Failed => "! сбой", _ => "— ожидает"
     });
 
-    private bool labRunning, labCancelled;
+    private bool labRunning, labCancelled, labClean;
     private async void LabClick(object sender, RoutedEventArgs e)
     {
         if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
@@ -318,17 +318,30 @@ public partial class MainWindow : Window
         var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
         labRunning = true;
         labCancelled = false;
+        labClean = true;
         try
         {
             foreach (var mode in new[] { LocalMode, SystemMode, TunMode })
             {
                 if (labCancelled || closeRequested || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) break;
+                var originalRas = RasProxyScope.Active();
+                var originalLan = new WinInet().Read();
+                var originalEntry = new WinInet(originalRas).Read();
+                var originalEffective = WinInet.ReadEffective();
                 mode.IsChecked = true;
                 AddLog("Эксперимент · " + mode.Content);
                 await ConnectAsync(FilterLab);
                 if (closeRequested) return;
                 AddLog("Проверка · " + Status.Text + " · " + TrafficCheck.Text + " · " + SystemCheck.Text);
                 if (Connection.Active) await StopFromUi();
+                if (closeRequested) return;
+                if (mode!=LocalMode)
+                {
+                    bool exact=originalRas==RasProxyScope.Active() && originalLan==new WinInet().Read() &&
+                        originalEntry==new WinInet(originalRas).Read() && originalEffective==WinInet.ReadEffective();
+                    AddLog($"После {mode.Content} · исходные LAN, RAS и действующий прокси совпали {exact}");
+                    if (!exact || !labClean) {AddLog("Проверка прервана. Исходная сеть не подтверждена."); break;}
+                }
                 if (!closeRequested && !labCancelled && mode!=LocalMode && !proxy.HasRecovery &&
                     !File.Exists(LocalData.TunRecovery) && !SystemProxy.AnyInUse() && !TunWindows.OtherVpn())
                 {
@@ -657,6 +670,7 @@ public partial class MainWindow : Window
         if (tun != null && tunEnd == null)
             tunEnd = reason ?? "штатная остановка по запросу пользователя";
         var routeRestored = FinishTun();
+        if(labRunning) labClean &= restored && routeRestored;
         try { core?.Dispose(); }
         catch (Exception error)
         {
@@ -694,16 +708,18 @@ public partial class MainWindow : Window
                 return false;
             }
             File.Delete(LocalData.TunRecovery);
+            bool matches=false;
             try
             {
                 var current = TunWindows.Capture(IPAddress.Parse(record.Peer));
-                tunStatus = TunWindows.MatchesBaseline(record.Before, current)
+                matches = TunWindows.MatchesBaseline(record.Before, current);
+                tunStatus = matches
                     ? "TUN: интерфейс и собственные маршруты удалены. Исходные маршруты и DNS подтверждены."
                     : "TUN: интерфейс удалён. Состояние рабочей сети отличается от исходного.";
             }
             catch { tunStatus = "TUN: интерфейс удалён. Проверить состояние текущего подключения не удалось."; }
             AddLog(tunStatus);
-            return true;
+            return matches;
         }
         catch (Exception error)
         {
