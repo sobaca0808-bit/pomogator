@@ -7,6 +7,7 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -Namespace PMT -Name UI -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr w,IntPtr l);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,int message,IntPtr w,IntPtr l);
+[System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool SetWindowText(IntPtr hwnd,string value);
 '@
 $root=[Windows.Automation.AutomationElement]::RootElement
 function Get-Controls($parent) {
@@ -39,9 +40,9 @@ for($i=0;$i -lt $count;$i++){
      if((Send-Control $check 240 0 0).ToInt32() -ne 0){throw 'Already enabled'}
      Click-Control $check
      foreach($field in @(1460,1461)){
-       $edit=[Windows.Automation.AutomationElement]::FromHandle([IntPtr](Find-Control $d $field))
+       $edit=[IntPtr](Find-Control $d $field)
        $value=if($field -eq 1460){'127.0.0.1'}else{'62004'}
-       $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+       if(![PMT.UI]::SetWindowText($edit,$value)){throw "SetWindowText failed"}
      }
      Click-Control (Find-Control $d 1)
      $done=$true
