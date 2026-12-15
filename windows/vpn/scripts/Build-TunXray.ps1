@@ -39,7 +39,7 @@ $isolation = Join-Path $WorkDirectory 'xray-isolation.patch'
 $delta = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'xray-isolation.patch'))
 [IO.File]::WriteAllText($isolation, $delta.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
 git -C $source apply --index $isolation
-gofmt -w (Join-Path $source 'proxy/tun/tun_windows_wfp.go') (Join-Path $source 'proxy/tun/tun_windows.go')
+gofmt -w (Join-Path $source 'proxy/tun/tun_windows_wfp.go') (Join-Path $source 'proxy/tun/tun_windows.go') (Join-Path $source 'proxy/tun/handler.go')
 git -C $source add proxy/tun
 Copy-Item $isolation $Destination
 $tree = git -C $source write-tree

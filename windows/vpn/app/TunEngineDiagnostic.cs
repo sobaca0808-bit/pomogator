@@ -6,6 +6,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
 {
     private readonly List<string> stages = new();
     internal string? Stages { get { lock (stages) return stages.Count == 0 ? null : "TCP до сервера из Xray · " + string.Join(" → ", stages); } }
+    private readonly Dictionary<int,List<string>> flows = new();
     private string? detail;
     private int? exitCode;
     private int started;
@@ -30,6 +31,11 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             var count = Interlocked.Exchange(ref counters[i], 0);
             if (count > 0) result.Add(Labels[i] + " × " + count);
         }
+        lock (flows)
+        {
+            foreach (var flow in flows) result.Add($"FLOW/{flow.Key}/" + string.Join(" → ", flow.Value));
+            flows.Clear();
+        }
         denials = [];
         if (sockets != null) result.AddRange(sockets.TakeEvents(out denials));
         return result.ToArray();
@@ -37,6 +43,23 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
 
     internal void Read(string line)
     {
+        if (line.StartsWith("PMT_FLOW ", StringComparison.Ordinal))
+        {
+            var f=line.Split(' ');
+            if(f.Length!=3 || !ushort.TryParse(f[1],out var n) || n==0 ||
+                f[2] is not ("dispatch" or "dispatch-up" or "dispatch-down" or "stack-write-error" or
+                    "win-data" or "win-syn" or "win-fin" or "win-rst" or "tun-data" or "tun-syn" or "tun-fin" or "tun-rst")) return;
+            lock(flows)
+            {
+                if(!flows.TryGetValue(n,out var list))
+                {
+                    if(flows.Count>=8) return;
+                    flows[n]=list=new();
+                }
+                if(!list.Contains(f[2])) list.Add(f[2]);
+            }
+            return;
+        }
         if (line.StartsWith("PMT_STAGE ", StringComparison.Ordinal))
         {
             var fields = line.Split(' ');

@@ -135,7 +135,7 @@ internal static class TunWindows
     }
 
     internal static HttpClient Http(Guid id, RemoteCertificateValidationCallback? validation = null,
-        string? requiredHost = null, IPAddress? pinnedAddress = null)
+        string? requiredHost = null, IPAddress? pinnedAddress = null, Action<int>? connected = null, Action? received = null)
     {
         var adapter = Find(id) ?? throw new VpnError("Интерфейс TUN пропал.");
         var adapterIndex = Index(adapter);
@@ -156,7 +156,8 @@ internal static class TunWindows
                     // Windows still performs TLS validation for the original host.
                     socket = OpenSocket(adapterIndex, ip, SocketType.Stream, ProtocolType.Tcp);
                     await socket.ConnectAsync(ip, context.DnsEndPoint.Port, token);
-                    return new NetworkStream(socket, ownsSocket: true);
+                    connected?.Invoke(((IPEndPoint)socket.LocalEndPoint!).Port);
+                    return received == null ? new NetworkStream(socket,true) : new TracedStream(socket,received);
                 }
                 catch (SocketException error) { socket?.Dispose(); lastError = error; }
                 catch { socket?.Dispose(); throw; }
@@ -164,6 +165,16 @@ internal static class TunWindows
             throw new HttpRequestException("No usable IPv4 route through TUN.", lastError);
         };
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+    }
+
+    private sealed class TracedStream(Socket socket, Action received) : NetworkStream(socket,true)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            var count = await base.ReadAsync(buffer,token);
+            if(count>0) received();
+            return count;
+        }
     }
 
     internal static bool Vacant(TunRecovery record)

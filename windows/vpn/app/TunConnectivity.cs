@@ -74,6 +74,7 @@ internal static class TunConnectivity
         _ = await session.SampleEvents(token); // Discard events before this diagnostic interval.
         Task<TunTrafficSample> Capture() => TunTrafficSample.Capture(record.Id, session.DiagnosticsPort, session.EnginePid, token);
 
+        int flowPort=0;
         var previous = await Capture();
         // Compare the two DNS-independent probes before launching our own DNS retries.
         TunProbe? control = null;
@@ -90,11 +91,40 @@ internal static class TunConnectivity
         }
         else lines.Add("HTTPS локальный вход Xray · помощник не подтвердил контрольный вход.");
 
-        var pinned = await PinnedHttps(validation => TunWindows.Http(record.Id, validation,
-            TunConfig.InternetProbeHost, IPAddress.Parse(TunConfig.InternetProbe)), token);
+        async Task<TunProbe> Tunnel(string ip, string host)
+        {
+            flowPort=0;
+            bool received=false;
+            var result=await PinnedHttps(validation => TunWindows.Http(record.Id, validation,host,
+                IPAddress.Parse(ip), p=>flowPort=p, ()=>received=true),token,host);
+            lines.Add($"Поток {ip}:443 · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received}");
+            return result;
+        }
+        lines.Add("Пара A · 1.1.1.1:443 · TLS cloudflare-dns.com");
+        var pinned = await Tunnel(TunConfig.InternetProbe,TunConfig.InternetProbeHost);
         var afterHttps = await Capture();
         lines.AddRange(afterHttps.Describe("HTTPS Wintun", previous, !pinned.Success));
         await AddEngineEvents("HTTPS Wintun");
+        var proof=afterHttps.BidirectionalSince(previous);
+        var https=pinned;
+        if ((!pinned.Success || control is not { Success:true } || !proof) && session.Control is { } primary &&
+            record.Peer != "8.8.8.8" && TunWindows.Index(IPAddress.Parse("8.8.8.8"))==index)
+        {
+            var alt=primary with { Destination="8.8.8.8" };
+            var local=await PinnedHttps(validation=>TunControlProbe.Client(alt,session.EnginePid,"dns.google",validation),token,"dns.google");
+            lines.Add(local.Line("Пара B · локальный вход 8.8.8.8:443 · TLS dns.google"));
+            _=await session.SampleEvents(token);
+            var baseline=await Capture();
+            var other=await Tunnel(alt.Destination,"dns.google");
+            afterHttps=await Capture();
+            lines.Add(other.Line("Пара B · Wintun без прокси 8.8.8.8:443 · TLS dns.google"));
+            await AddEngineEvents("Пара B");
+            if(other.Success && afterHttps.BidirectionalSince(baseline) && (!pinned.Success || !proof))
+            {
+                https=other with { Outcome="Пара B · "+other.Outcome };
+                proof=true;
+            }
+        }
 
         if (userReference != null)
         {
@@ -128,21 +158,6 @@ internal static class TunConnectivity
         lines.AddRange(afterDns.Describe("DNS", afterHttps, !directResult.Success || !windowsResult.Success));
         await AddEngineEvents("DNS");
 
-        var proof = afterHttps.BidirectionalSince(previous);
-        var https = pinned;
-        if (!pinned.Success && TunWindows.Find(record.Id) != null)
-        {
-            try
-            {
-                using var fallback = TunWindows.Http(record.Id);
-                var start = await Capture();
-                var alternative = await InternetHealth.ProbeAsync(fallback, token);
-                proof = (await Capture()).BidirectionalSince(start);
-                if (alternative is { } elapsed)
-                    https = new(true, "альтернативный контрольный адрес доступен через Wintun", (long)elapsed.TotalMilliseconds);
-            }
-            catch (VpnError) { lines.Add("Резервная HTTPS-проба · интерфейс Wintun больше недоступен."); }
-        }
         if (https.Success && !proof)
         {
             lines.Add("HTTPS доступен, но двусторонний рост счётчиков TUN и VLESS не подтверждён.");
@@ -154,7 +169,11 @@ internal static class TunConnectivity
         {
             var events = await session.SampleEvents(token);
             if (events is { Length: > 0 })
-                lines.AddRange(events.Select(item => $"{phase} · Xray · {item}"));
+                foreach (var item in events)
+                {
+                    if (!item.StartsWith("FLOW/")) lines.Add($"{phase} · Xray · {item}");
+                    else if (item.StartsWith($"FLOW/{flowPort}/")) lines.Add($"{phase} · тот же TCP-поток · " + item.Split('/')[2]);
+                }
             else lines.Add($"{phase} · Xray · {(events == null ? "события недоступны" : "распознанных событий нет")}.");
         }
     }
@@ -318,9 +337,10 @@ internal static class TunConnectivity
     }
 
     private static async Task<TunProbe> PinnedHttps(Func<RemoteCertificateValidationCallback, HttpClient> open,
-        CancellationToken token)
+        CancellationToken token, string host = TunConfig.InternetProbeHost)
     {
         var watch = Stopwatch.StartNew();
+        bool certificateSeen=false;
         SslPolicyErrors certificate = SslPolicyErrors.None;
         string? chainStatus = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -330,6 +350,7 @@ internal static class TunConnectivity
         {
             using var client = open((_, _, chain, errors) =>
             {
+                certificateSeen=true;
                 certificate = errors;
                 if (errors != SslPolicyErrors.None && chain != null)
                     chainStatus = string.Join(", ", chain.ChainStatus.Select(status => status.Status));
@@ -337,7 +358,7 @@ internal static class TunConnectivity
             });
             // Known IP keeps this probe independent of DNS. The URI supplies the real SNI and certificate name.
             using var request = new HttpRequestMessage(HttpMethod.Get,
-                "https://" + TunConfig.InternetProbeHost + "/dns-query?name=example.com&type=A");
+                "https://" + host + (host=="dns.google"?"/resolve":"/dns-query") + "?name=example.com&type=A");
             request.Headers.Accept.ParseAdd("application/dns-json");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode == HttpStatusCode.OK)
@@ -363,7 +384,7 @@ internal static class TunConnectivity
             outcome += ErrorDetails(error.InnerException);
         }
 
-        return new(false, outcome, watch.ElapsedMilliseconds);
+        return new(false, outcome + (certificateSeen ? " · сертификат предъявлен" : " · проверка сертификата не зафиксирована"), watch.ElapsedMilliseconds);
     }
 
     private static string ErrorDetails(Exception? cause)

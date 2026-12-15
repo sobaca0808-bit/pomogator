@@ -175,7 +175,7 @@ public static class TunConfig
                     accounts = new[] { new { user = control.User, pass = control.Password } }, allowTransparent = false
                 } },
             new { type = "field", ruleTag = "pmt-control-vless", inboundTag = new[] { ControlTag },
-                ip = new[] { target + "/32" }, port = control.DestinationPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ip = control.Destination == InternetProbe && control.DestinationPort == 443 ? new[] { InternetProbe + "/32", "8.8.8.8/32" } : new[] { target + "/32" }, port = control.DestinationPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 network = "tcp", outboundTag = "vpn" });
     }
 

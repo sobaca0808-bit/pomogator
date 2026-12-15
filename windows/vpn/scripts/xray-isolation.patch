@@ -1,8 +1,58 @@
+diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index 59b643b..e18a022 100644
+--- a/proxy/tun/handler.go
++++ b/proxy/tun/handler.go
+@@ -3,4 +3,7 @@ package tun
+ import (
+ 	"context"
++ "fmt"
++ "os"
++ "sync"
+ 	"net/netip"
+ 	"strings"
+@@ -259,4 +262,10 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+ 		Writer: writer,
+ 	}
++    if pairedLab && destination.Network==net.Network_TCP && destination.Port==443 && (destination.Address.String()=="1.1.1.1" || destination.Address.String()=="8.8.8.8") {
++        port:=uint16(source.Port)
++        fmt.Fprintln(os.Stderr,"PMT_FLOW",port,"dispatch")
++        link.Reader=&pairedReader{Reader:link.Reader,port:port}
++        link.Writer=&pairedWriter{Writer:link.Writer,port:port}
++    }
+ 	if err := t.dispatcher.DispatchLink(ctx, destination, link); err != nil {
+ 		errors.LogError(ctx, errors.New("connection closed").Base(err))
+@@ -291,2 +300,19 @@ func init() {
+ 	}))
+ }
++
++// Only diagnostic runs and the two public probes. Never emit addresses or payload.
++var pairedLab = os.Getenv("POMOGATOR_FILTER_LAB")=="1"
++
++type pairedReader struct{buf.Reader; port uint16; once sync.Once}
++func (r *pairedReader) ReadMultiBuffer()(buf.MultiBuffer,error){
++    b,err:=r.Reader.ReadMultiBuffer()
++    if b.Len()>0 {r.once.Do(func(){fmt.Fprintln(os.Stderr,"PMT_FLOW",r.port,"dispatch-up")})}
++    return b,err
++}
++type pairedWriter struct{buf.Writer; port uint16; once sync.Once}
++func (w *pairedWriter) WriteMultiBuffer(b buf.MultiBuffer)error{
++    if b.Len()>0 {w.once.Do(func(){fmt.Fprintln(os.Stderr,"PMT_FLOW",w.port,"dispatch-down")})}
++    err:=w.Writer.WriteMultiBuffer(b)
++    if err!=nil {fmt.Fprintln(os.Stderr,"PMT_FLOW",w.port,"stack-write-error")}
++    return err
++}
 diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
-index 35778e9..3b98f85 100644
+index 35778e9..a443b34 100644
 --- a/proxy/tun/tun_windows.go
 +++ b/proxy/tun/tun_windows.go
-@@ -212,5 +212,6 @@ startOver:
+@@ -5,4 +5,6 @@ package tun
+ import (
+ 	"bytes"
++ "fmt"
++ "os"
+ 	"context"
+ 	"crypto/md5"
+@@ -212,5 +214,6 @@ startOver:
  			}
  		}
 -		ipif, err := t.luid.IPInterface(family)
@@ -10,13 +60,52 @@ index 35778e9..3b98f85 100644
 +        ipif, err := t.luid.IPInterface(family)
  		if err != nil {
  			if ignored(family, errors.New("unable to get the interface").Base(err)) {
-@@ -242,5 +243,5 @@ startOver:
+@@ -242,5 +245,5 @@ startOver:
  		}
  		if family == windows.AF_INET && retryTimes == 1 {
 -			peer.checkpoint("ipv4")
 +			peer.checkpoint("metric")
  		}
  		err = t.luid.SetDNS(family, dns, nil)
+@@ -581,5 +584,6 @@ func (t *WindowsTun) WritePacket(header, payload []byte) error {
+ 	}
+ 	copy(packet[copy(packet, header):], payload)
+-	t.session.SendPacket(packet)
++	pairedPacket(packet,true)
++ t.session.SendPacket(packet)
+ 
+ 	return nil
+@@ -596,5 +600,6 @@ func (t *WindowsTun) ReadPacket(b []byte) ([]byte, error) {
+ 		packet, err := t.session.ReceivePacket()
+ 		if err == nil {
+-			n := copy(b, packet)
++			pairedPacket(packet,false)
++ n := copy(b, packet)
+ 			t.session.ReleaseReceivePacket(packet)
+ 			t.RUnlock()
+@@ -702,2 +707,22 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
+ 	return net.InterfaceByIndex(int(index))
+ }
++
++func pairedPacket(p []byte,back bool) {
++    if !pairedLab || len(p)<40 || p[0]>>4!=4 || p[9]!=6 { return }
++    h:=int(p[0]&15)*4
++    if h<20 || h+20>len(p) {return}
++    t:=p[h:]
++    remote,local,ip,dir:=2,0,16,"win-"
++    if back {remote,local,ip,dir=0,2,12,"tun-"}
++    a:=binary.BigEndian.Uint32(p[ip:])
++    if (a!=0x01010101 && a!=0x08080808) || binary.BigEndian.Uint16(t[remote:])!=443 {return}
++    kind:=""
++    switch {
++    case t[13]&4!=0: kind="rst"
++    case t[13]&2!=0: kind="syn"
++    case t[13]&1!=0: kind="fin"
++    case len(t)>int(t[12]>>4)*4: kind="data"
++    default:return
++    }
++    fmt.Fprintln(os.Stderr,"PMT_FLOW",binary.BigEndian.Uint16(t[local:]),dir+kind)
++}
 diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
 index 6051ba9..5911851 100644
 --- a/proxy/tun/tun_windows_wfp.go
