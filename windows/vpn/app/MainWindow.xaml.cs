@@ -313,7 +313,7 @@ public partial class MainWindow : Window
     {
         if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
         if (TunEgress.UsesQuic(profile)) { ReportProblem("Эксперимент требует профиль TCP."); return; }
-        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. После отключения проверяется обычный HTTPS без прокси. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
+        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. После отключения проверяется обычный HTTPS без прокси. Для одной пробы 1.1.1.1:443 Packet Monitor временно запишет первые 54 байта пакетов, включая возможное начало данных. В отчёт попадут только признаки TCP и коды событий. Не запускайте другие записи PktMon во время проверки. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
         labRunning = true;

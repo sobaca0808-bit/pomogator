@@ -15,7 +15,7 @@ permissions:
 jobs:
   build-test:
     # Diagnostic jobs use the same test repository.
-    if: false && github.event_name != 'pull_request' && github.head_ref != 'test/v0.4.8' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/v0.4.8' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -104,7 +104,7 @@ jobs:
           ) } | ConvertTo-Json -Depth 4 | Set-Content windows/vpn/dist/build-info.json -Encoding utf8
           Copy-Item windows/vpn/TEST-RU.txt windows/vpn/dist/
           @("Windows x64 CI $revision", "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "PASS Xray build and tests", "PASS profiles, local VLESS, WinINet and native TUN tests", "PASS WPF and tray", "PASS PPP rule set on Ethernet (test image only)", "NOT TESTED owner PC, Kaspersky, PPPoE, ICS, phone, public VPN") | Set-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
-          Get-Content "$env:RUNNER_TEMP/accepted-tests.txt" | Where-Object { $_ -match '^(PASS |[0-9]+ checks passed|TCP до сервера из Xray|Experiment PMT_|RAS fixture |WindowsProbe · )' } | Add-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP/accepted-tests.txt" | Where-Object { $_ -match '^(PASS |[0-9]+ checks passed|TCP до сервера из Xray|Experiment PMT_|RAS fixture |WindowsProbe · |MONITOR |NATIVE_UI_RESULT )' } | Add-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
           Set-Location windows/vpn/dist
           Get-ChildItem -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($PWD.Path,$_.FullName))" } | Set-Content ../SHA256SUMS.txt -Encoding utf8
           Move-Item ../SHA256SUMS.txt .
@@ -114,24 +114,3 @@ jobs:
           name: PomogatorVpn-0.4.8-win-x64
           path: windows/vpn/dist/
           if-no-files-found: error
-  calibration:
-    runs-on: windows-latest
-    if: github.event_name == 'push'
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - shell: pwsh
-        run: |
-          pktmon filter list
-          pktmon status
-          pktmon filter add PmtAB -i 1.1.1.1 -t TCP -p 443
-          pktmon filter list
-          pktmon start --capture --pkt-size 54 --file-name test.etl --file-size 8
-          curl.exe -sS -o NUL --connect-timeout 4 --resolve cloudflare-dns.com:443:1.1.1.1 https://cloudflare-dns.com/
-          pktmon stop
-          pktmon filter remove PmtAB
-          pktmon filter list
-          pktmon etl2txt test.etl --out test.txt
-          Get-Content test.txt -TotalCount 9
-          Get-WinEvent -Path "$pwd\test.etl" -Oldest | Where-Object ProviderName -match 'PktMon' | Select-Object -First 1 | ForEach-Object { $_.ToXml() }
-          exit 0

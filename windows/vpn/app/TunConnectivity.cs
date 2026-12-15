@@ -115,11 +115,18 @@ internal static class TunConnectivity
                 }
                 if(!result.Success) await Task.Delay(600,token);
             }
-            lines.Add($"Поток {ip}:443 · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received} · последнее чтение {readStatus}");
+            lines.Add($"Поток {ip}:443 · порт {flowPort} · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received} · последнее чтение {readStatus}");
             return result;
         }
         lines.Add("Пара A · 1.1.1.1:443 · TLS cloudflare-dns.com");
+        async Task ObservePacket(int command)
+        {
+            var report=await session.SampleEvents(token,command);
+            lines.AddRange(report ?? new[]{"PktMon · помощник не подтвердил операцию"});
+        }
+        if(session.Lab) await ObservePacket(100000);
         var pinned = await Tunnel(TunConfig.InternetProbe,TunConfig.InternetProbeHost);
+        if(session.Lab) await ObservePacket(200000+flowPort);
         var afterHttps = await Capture();
         lines.AddRange(afterHttps.Describe("HTTPS Wintun", previous, !pinned.Success));
         await AddEngineEvents("HTTPS Wintun");

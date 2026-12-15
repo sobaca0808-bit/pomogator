@@ -40,8 +40,10 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 
     private static string PipeName(Guid id) => "PomogatorTun-" + id.ToString("N");
 
+    internal bool Lab {get; private set;}
     internal async Task StartAsync(Profile profile, CancellationToken token, bool lab = false)
     {
+        Lab=lab;
         PeerPort = profile.Port;
         if (TunWindows.OtherVpn()) throw new VpnError("Найден другой VPN или UBoost. Выберите локальный прокси либо завершите другой VPN самостоятельно.");
         if (File.Exists(LocalData.TunRecovery) || !TunWindows.Vacant(Record)) throw new VpnError("Имя или идентификатор интерфейса TUN уже занят.");
@@ -101,14 +103,14 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         { throw new VpnError("Помощник TUN не ответил за 110 секунд."); }
     }
 
-    internal async Task<string[]?> SampleEvents(CancellationToken token)
+    internal async Task<string[]?> SampleEvents(CancellationToken token,int command=0)
     {
         if (pipe is not { IsConnected: true } channel) return null;
-        var id = Interlocked.Increment(ref sequence);
+        var id = command==0 ? Interlocked.Increment(ref sequence) : command;
         var completion = new TaskCompletionSource<string[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
         pendingSamples.TryAdd(id, completion);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        deadline.CancelAfter(TimeSpan.FromSeconds(command==0?2:24));
         try
         {
             await Send(channel, id, deadline.Token);
@@ -166,6 +168,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         Xray? referenceEngine = null;
         TunConsole? console = null;
         TunObservation? observation = null;
+        PacketWatch? capture=null;
         bool launchingTun = false;
         var diagnostic = new TunEngineDiagnostic();
         try
@@ -274,8 +277,28 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             Task<string[]>? wfp = null;
             while (engine.Running && referenceEngine.Running)
             {
+                if(capture?.Expired==true){capture.Dispose();capture=null;}
                 if (await Task.WhenAny(runtime, Task.Delay(250)) != runtime) continue;
                 if (!runtime.IsCompletedSuccessfully || runtime.Result <= 0) return 0;
+                if(request.Lab && runtime.Result is >=100000 and <=265535)
+                {
+                    var command=runtime.Result;
+                    string result="PktMon · нет активной записи";
+                    if(command==100000 && capture==null)
+                    {
+                        capture=new PacketWatch(TunConfig.InternetProbe,443);
+                        result=capture.Start();
+                    }
+                    else if(command>=200000 && capture!=null)
+                    {
+                        result=capture.Finish(command-200000);
+                        capture.Dispose();
+                        capture=null;
+                    }
+                    await Send(channel,new TunReply(true,"",Sequence:command,Events:[result]),CancellationToken.None);
+                    runtime=Read<int>(channel,CancellationToken.None);
+                    continue;
+                }
                 var events = diagnostic.TakeEvents(out var denials);
                 if (denials.Length > 0)
                 {
@@ -321,6 +344,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         }
         finally
         {
+            capture?.Dispose();
             if (engine != null)
             {
                 try { if (console != null) engine.RequestGracefulStop(console.Signal); }

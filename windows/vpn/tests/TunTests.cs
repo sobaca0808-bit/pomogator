@@ -158,8 +158,7 @@ internal static partial class NativeTunTests
         IDisposable Track(Process process) { child = process; return WindowsLifetime.Attach(process); }
         if(trace && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")
         {
-            var stock=Path.Combine(Path.GetTempPath(),"pmt-placeholder");
-            stock=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"stock-tun.exe");
+            var stock=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"stock-tun.exe");
             var pair=TunConfig.CreateEngine(fixtureId,fixtureRoutes,filters.Take(2).ToArray(),
                 TunConfig.Link(linkPort,linkId),readiness,dnsTarget,control:control,peer:uplinkAddress);
             var input=RandomNumberGenerator.GetBytes(32768);
@@ -177,10 +176,8 @@ internal static partial class NativeTunTests
                             TimeSpan.FromSeconds(10),TimeSpan.FromMilliseconds(150),timeLimit.Token);
                         Require(state.Ready && TunWindows.Index(web)==state.Index,"ABtest route "+variant+" "+state.Failure);
                         int port=0;
-                        var etl=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,variant+".etl");
-                        MonitorCommand("filter","list");
-                        MonitorCommand("filter","add","PmtAB","-i",webTarget,"-t","TCP","-p",httpPort.ToString());
-                        MonitorCommand("start","--capture","--pkt-size","80","--file-name",etl);
+                        using var watch=new PacketWatch(webTarget,httpPort);
+                        Console.WriteLine("MONITOR "+watch.Start());
                         try {
                             var server=AnswerHttps(httpDestination,certificate,tlsHost,input,output,timeLimit.Token);
                             using var http=TunWindows.Http(fixtureId,(_,c,_,errors)=>c?.GetCertHashString()==certificate.Thumbprint &&
@@ -191,10 +188,7 @@ internal static partial class NativeTunTests
                             await server;
                             Console.WriteLine($"PASS ABtest {variant} TLS POST 32768 each way {port} -> {web}:{httpPort}");
                         } finally {
-                            MonitorCommand("stop");
-                            MonitorCommand("filter","remove","PmtAB");
-                            MonitorCommand("etl2txt",etl,"--out",etl+".txt");
-                            if(File.Exists(etl+".txt"))foreach(var line in File.ReadLines(etl+".txt").Where(l=>l.Contains(webTarget)||l.Contains("PktGroup")||l.Contains("DropReason")).Take(9))Console.WriteLine("MONITOR "+line);
+                            Console.WriteLine("MONITOR "+variant+" "+watch.Finish(port));
                         }
                     } finally {engine.RequestGracefulStop(console.Signal);}
                 }

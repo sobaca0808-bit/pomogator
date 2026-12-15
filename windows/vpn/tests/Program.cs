@@ -12,6 +12,7 @@ const string Id = "10000000-0000-4000-8000-000000000001"; // Synthetic fixture, 
 const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
+Test("PktMon tuple, ACK boundary, drop and reset direction", PacketTests.Verify);
 Test("Rollback after isolated RAS endpoint write preserves external changes", () => {
     var before = new ProxyState(1,"old:8100","<local>","");
     var ras=new FakeProxy(before);
