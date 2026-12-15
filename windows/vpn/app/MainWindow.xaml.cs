@@ -313,7 +313,7 @@ public partial class MainWindow : Window
     {
         if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
         if (TunEgress.UsesQuic(profile)) { ReportProblem("Эксперимент требует профиль TCP."); return; }
-        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE, затем TUN с запросом UAC. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
+        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
         labRunning = true;
@@ -389,7 +389,7 @@ public partial class MainWindow : Window
             (AutoMode.IsChecked != true ? "" : sharing == SharingState.Active ?
                 "Обнаружена раздача ICS. Выбран прокси только для совместимых программ ПК. Телефон не защищён этим режимом. " :
                 sharing == SharingState.Unknown ? "Состояние ICS неизвестно. Авто предлагает прокси только для совместимых программ ПК. " : "") +
-            "Включить системный прокси после проверки VLESS? При PPPoE прокси задаётся для LAN текущего пользователя и активного подключения. Исходные параметры сохраняются для восстановления.",
+            "Включить системный прокси после проверки VLESS? При PPPoE прокси задаётся для LAN текущего пользователя и активного подключения. При отказе WinINet возможна временная запись в реестр текущего пользователя. Исходные параметры сохраняются для восстановления.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
         bool lab = tunMode && labRunning;

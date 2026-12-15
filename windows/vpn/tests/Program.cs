@@ -12,6 +12,17 @@ const string Id = "10000000-0000-4000-8000-000000000001"; // Synthetic fixture, 
 const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
+Test("RAS binary rollback input stays intact and unknown formats are rejected", () => {
+    var data = new byte[48]; data[0]=70; data[8]=1; data[47]=123;
+    var copy = data.ToArray();
+    var changed = SystemProxy.PatchDirect(data,"127.0.0.1:3210")!;
+    Assert(data.SequenceEqual(copy) && changed[8]==3 && changed[^1]==123 && changed[12]==14);
+    Assert(SystemProxy.PatchDirect(data,"192.0.2.1:3210")==null);
+    foreach(var field in new[]{0,8,12,16,20}) {
+        var other = data.ToArray(); other[field]=9;
+        Assert(SystemProxy.PatchDirect(other,"127.0.0.1:3210")==null);
+    }
+});
 Test("Dual PPPoE and LAN transaction persists both snapshots and restores twice", () => {
     var lan = new FakeProxy(new ProxyState(1, "", "<local>", ""));
     var ras = new FakeProxy(new ProxyState(9, "", "", ""));

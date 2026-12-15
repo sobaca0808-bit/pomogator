@@ -110,7 +110,8 @@ internal sealed class SystemProxy
                     Snapshot("после WinINet A");
                 }
                 var readback = settings.Read();
-                if (readback == recovery.Before)
+                if (readback == recovery.Before && ApplyDirect(recovery,log)) Snapshot("после записи профиля");
+                else if (readback == recovery.Before)
                 {
                     active = recovery with { ActiveRas = connection };
                     LocalData.Save(LocalData.Recovery, active);
@@ -171,6 +172,70 @@ internal sealed class SystemProxy
         throw new VpnError("Адрес системного прокси подтверждён, но контрольный HTTPS через него недоступен.", Check.Https);
     }
 
+    // Existing direct-only RAS record. Never create an entry, import LAN data,
+    // modify a PAC, or guess an unknown binary layout.
+    private const string Connections = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections";
+    internal static byte[]? PatchDirect(byte[] data, string address)
+    {
+        if (data.Length is < 24 or > 65536 || BitConverter.ToInt32(data,0) != 70 ||
+            BitConverter.ToInt32(data,8) != 1 || BitConverter.ToInt32(data,12) != 0 ||
+            BitConverter.ToInt32(data,16) != 0 || BitConverter.ToInt32(data,20) != 0 ||
+            !IPEndPoint.TryParse(address, out var peer) || peer.Port == 0 ||
+            !peer.Address.Equals(IPAddress.Loopback) || address != peer.ToString()) return null;
+        var bytes = System.Text.Encoding.ASCII.GetBytes(address);
+        var result = new byte[data.Length + bytes.Length];
+        Array.Copy(data, result, 16);
+        BitConverter.GetBytes(unchecked(BitConverter.ToUInt32(data,4)+1u)).CopyTo(result,4);
+        BitConverter.GetBytes(3).CopyTo(result,8);
+        BitConverter.GetBytes(bytes.Length).CopyTo(result,12);
+        bytes.CopyTo(result,16);
+        Array.Copy(data,16,result,16+bytes.Length,data.Length-16);
+        return result;
+    }
+
+    private static bool Reserved(string name) =>
+        new[] { "DefaultConnectionSettings", "SavedLegacySettings", "WinHttpSettings" }.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    private bool ApplyDirect(ProxyRecovery plan, Action<string> log)
+    {
+        var name = plan.Connection!;
+        if (Reserved(name) || plan.Before != new ProxyState(1,"","","") ||
+            RasProxyScope.Active()!=name || new WinInet(name).Read()!=plan.Before ||
+            new WinInet().Read()!=plan.Lan!.Applied || WinInet.ReadEffective().InUse) return false;
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Connections,true);
+        if (key?.GetValue(name) is not byte[] original || PatchDirect(original,plan.Applied.Server) is not byte[] installed)
+        { log("RAS · нет совместимой отдельной записи профиля. Изменения не внесены."); return false; }
+        var pending = plan with { Legacy=false, RasOriginal=original, RasInstalled=installed };
+        LocalData.Save(LocalData.Recovery,pending);
+        active = pending;
+        if (RasProxyScope.Active()!=name || key.GetValue(name) is not byte[] now || !now.SequenceEqual(original))
+            throw new VpnError("Запись PPPoE изменилась во время проверки.");
+        key.SetValue(name,installed,Microsoft.Win32.RegistryValueKind.Binary);
+        key.Flush();
+        WinInet.Refresh();
+        if (key.GetValue(name) is not byte[] after || !after.SequenceEqual(installed) ||
+            RasProxyScope.Active()!=name || new WinInet(name).Read()!=plan.Applied)
+            throw new VpnError("WinINet не подтвердил резервную запись PPPoE. Выполняется откат.");
+        log("RAS · отдельная запись активного профиля подтверждена WinINet.");
+        return true;
+    }
+
+    private static void UndoDirect(ProxyRecovery plan)
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Connections,true);
+        var name = plan.Connection!;
+        if (Reserved(name) || key?.GetValue(name) is not byte[] current)
+            throw new VpnError("Исходная запись PPPoE недоступна. Снимок сохранён.");
+        if (current.SequenceEqual(plan.RasOriginal!)) return;
+        if (!current.SequenceEqual(plan.RasInstalled!))
+            throw new VpnError("Запись PPPoE изменена извне. Перезапись отменена, снимок сохранён.");
+        key.SetValue(name,plan.RasOriginal!,Microsoft.Win32.RegistryValueKind.Binary);
+        key.Flush();
+        WinInet.Refresh();
+        if (key.GetValue(name) is not byte[] restored || !restored.SequenceEqual(plan.RasOriginal!))
+            throw new VpnError("Не подтверждён откат записи PPPoE.");
+    }
+
     internal bool ReleaseIfChanged()
     {
         if (active == null) return false;
@@ -188,6 +253,15 @@ internal sealed class SystemProxy
         if (record == null) return RestoreResult.AlreadyRestored;
         var primary = new WinInet(record.Connection);
         RestoreResult result;
+        if (record.RasInstalled != null)
+        {
+            try { UndoDirect(record); }
+            finally { ProxyControl.Restore(new WinInet(),record.Lan!); }
+            if (primary.Read()!=record.Before) throw new VpnError("Windows не подтвердила откат PPPoE.");
+            File.Delete(LocalData.Recovery);
+            active=null;
+            return RestoreResult.Restored;
+        }
         try
         {
             if (record.Legacy && primary.Read() == record.Applied)
