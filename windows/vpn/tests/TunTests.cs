@@ -525,6 +525,7 @@ internal static class NativeTunTests
         string? receivedSni = null;
         await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
         {
+            AllowTlsResume = false,
             ServerCertificateSelectionCallback = (_, name) =>
             {
                 receivedSni = name;
@@ -605,7 +606,7 @@ internal static class NativeTunTests
         await using var stream = new SslStream(socket.GetStream());
         try
         {
-            await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, token);
+            await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate, AllowTlsResume = false }, token);
             Require(await stream.ReadAsync(new byte[1], token) == 0, "Client sent HTTP bytes after rejecting TLS.");
         }
         catch (Exception error) when (error is AuthenticationException or IOException) { }
