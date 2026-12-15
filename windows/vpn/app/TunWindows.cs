@@ -197,6 +197,9 @@ internal static class TunWindows
         return false;
     }
 
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Locate_DevNodeW(out uint node, string instanceId, uint flags);
+
     private static async Task<bool> RecoverOnce(TunRecovery record, Action<string>? diagnostic)
     {
         if (Clean(record)) return true;
@@ -217,12 +220,15 @@ internal static class TunWindows
         {
             // After a hard crash a non-present Wintun can remain registered while IP Helper has no interface.
             // Verify it is non-present via PnP before removing the exact owned devnode.
-            var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(pnp));
-            var command = "$ErrorActionPreference='Stop'; $instance=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" +
-                encoded + "')); $devices=@(Get-PnpDevice -Class Net -PresentOnly | Where-Object InstanceId -eq $instance); $devices.Count";
-            var present = await PowerShell(command);
-            if (present?.Exit != 0 || present.Value.Output.Trim() != "0")
-                return Refuse("device-visible-to-pnp-only");
+            const uint NoSuchDevNode = 0x0d;
+            var status = CM_Locate_DevNodeW(out _, pnp, 0);
+            if (status == 0) return Refuse("device-visible-to-pnp-only");
+            if (status != NoSuchDevNode) return Refuse("pnp-query-failed");
+            if (Clean(record)) return true;
+            // Require a registered phantom with exactly this instance ID.
+            if (CM_Locate_DevNodeW(out _,pnp,1) != 0 ||
+                CM_Locate_DevNodeW(out _,pnp,0) != NoSuchDevNode || Find(record.Id)!=null)
+                return Clean(record) || Refuse("device-visible-to-pnp-only");
         }
         else
         {
