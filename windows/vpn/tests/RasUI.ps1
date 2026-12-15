@@ -1,5 +1,8 @@
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:PMT_OFFLINE_BROADBAND) {throw 'Disposable runner only'}
 $ErrorActionPreference='Stop'
+$target=$env:PMT_UI_TARGET
+if($target -notin @($env:PMT_OFFLINE_BROADBAND,$env:PMT_UNICODE_BROADBAND) -or $target -notmatch '^PMT-.{5}-[0-9a-f]{32}$'){throw 'Invalid target'}
+$done=$false
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -Namespace PMT -Name UI -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr w,IntPtr l);
@@ -31,11 +34,23 @@ for($i=0;$i -lt $count;$i++){
  $dialogs=@(Get-WindowsList)+@(Get-Controls $panel)
  foreach($d in $dialogs) {
    if($d.Current.ClassName -ne '#32770' -or $d.Current.Name -in @('Connections','Internet Properties','System Properties')){continue}
-   Write-Output "NATIVE_UI dialog $($d.Current.Name)"
-   foreach($c in Get-Controls $d){Write-Output "NATIVE_UI $($c.Current.AutomationId) $($c.Current.ClassName) $($c.Current.Name)"}
-   Click-Control (Find-Control $d 2)
+   if($d.Current.Name -ceq "$target settings"){
+     $check=Find-Control $d 1570
+     if((Send-Control $check 240 0 0).ToInt32() -ne 0){throw 'Already enabled'}
+     Click-Control $check
+     foreach($field in @(1460,1461)){
+       $edit=[Windows.Automation.AutomationElement]::FromHandle([IntPtr](Find-Control $d $field))
+       $value=if($field -eq 1460){'127.0.0.1'}else{'62004'}
+       $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+     }
+     Click-Control (Find-Control $d 1)
+     $done=$true
+   } else { Click-Control (Find-Control $d 2) }
    break
  }
+ if($done){break}
  $item=Send-Control $tree 0x110A 1 $item
 }
-Click-Control (Find-Control $panel 2)
+if(!$done){Click-Control (Find-Control $panel 2); throw 'Missing RAS dialog'}
+Click-Control (Find-Control $panel 1)
+Write-Output 'NATIVE_UI_RESULT OK clicked on named entry'

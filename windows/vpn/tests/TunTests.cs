@@ -453,6 +453,8 @@ internal static partial class NativeTunTests
                         "Split carrier did not use the expected non-Wintun source.");
                 });
                 int sourcePort=0; bool received=false;
+                using var pairedWatch=trace?new PacketWatch(webTarget,httpPort):null;
+                if(trace)Console.WriteLine("MONITOR calibration "+pairedWatch!.Start());
                 using (var http = TunWindows.Http(fixtureId, (_, candidate, _, errors) =>
                     candidate?.GetCertHashString() == certificate.Thumbprint &&
                     (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0, requiredHost: tlsHost, pinnedAddress: web,connected: p=>sourcePort=p,received:()=>received=true))
@@ -466,6 +468,8 @@ internal static partial class NativeTunTests
                 if(trace)
                 {
                     await Task.Delay(250,timeLimit.Token);
+                    var packet=pairedWatch!.Finish(sourcePort);
+                    Console.WriteLine("MONITOR calibration "+packet);
                     var stages=crashDiagnostic.TakeEvents().SingleOrDefault(e=>e.StartsWith($"FLOW/{sourcePort}/"));
                     Require(received && sourcePort>0 && stages!=null &&
                         new[]{"win-data","dispatch-up","dispatch-down","tun-data","tun-submitted","win-ack-first"}.All(x=>stages.Contains(x)),

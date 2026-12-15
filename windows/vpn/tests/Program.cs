@@ -327,6 +327,20 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
         var stage=plan.Before with {Server=plan.Applied.Server};
         try
         {
+            if(key!="PMT_DISPOSABLE_RAS" && Environment.GetEnvironmentVariable("PMT_UI_SCRIPT") is { } script &&
+                Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")
+            {
+                var info=new ProcessStartInfo("powershell.exe"){UseShellExecute=false};
+                info.ArgumentList.Add("-NoProfile");info.ArgumentList.Add("-File");info.ArgumentList.Add(script);
+                info.Environment["PMT_UI_TARGET"]=entry;
+                using var process=Process.Start(info)!;
+                if(!process.WaitForExit(35000)){process.Kill(true);throw new TimeoutException();}
+                var saved=named.Read();
+                Console.WriteLine($"NATIVE_UI_RESULT {key} exit={process.ExitCode}, flags={saved.Flags}, address={saved.Server==plan.Applied.Server}, LAN unchanged={windows.Read()==initial}");
+                Assert(process.ExitCode==0 && saved.Server==plan.Applied.Server && (saved.Flags&2)!=0 && windows.Read()==initial);
+                named.Write(plan.Before);
+                Assert(named.Read()==plan.Before);
+            }
             using var connections=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections");
             var exists=connections?.GetValue(entry) is byte[];
             named.Write(plan.Applied);
