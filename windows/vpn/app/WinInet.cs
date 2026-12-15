@@ -137,7 +137,9 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
             {
                 var saved=Read();
                 var current=ReadOptions(Flags);
-                log($"RAS · {label} · {stage} · сохранено {saved==desired}, рабочие параметры совпали {current==desired}, флаги {saved.Flags}/{current.Flags}, адрес совпал {saved.Server==desired.Server}");
+                using var profiles=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections");
+                var exists=profiles?.GetValue(connection) is byte[];
+                log($"RAS · {label} · {stage} · профиль HKCU {exists} · сохранено {saved==desired}, рабочие параметры совпали {current==desired}, флаги {saved.Flags}/{current.Flags}, адрес совпал {saved.Server==desired.Server}");
             }
             Inspect("до уведомления");
             Refresh();

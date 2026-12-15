@@ -135,7 +135,7 @@ internal static class TunWindows
     }
 
     internal static HttpClient Http(Guid id, RemoteCertificateValidationCallback? validation = null,
-        string? requiredHost = null, IPAddress? pinnedAddress = null, Action<int>? connected = null, Action? received = null)
+        string? requiredHost = null, IPAddress? pinnedAddress = null, Action<int>? connected = null, Action? received = null, Action<string>? readStatus = null)
     {
         var adapter = Find(id) ?? throw new VpnError("Интерфейс TUN пропал.");
         var adapterIndex = Index(adapter);
@@ -157,7 +157,7 @@ internal static class TunWindows
                     socket = OpenSocket(adapterIndex, ip, SocketType.Stream, ProtocolType.Tcp);
                     await socket.ConnectAsync(ip, context.DnsEndPoint.Port, token);
                     connected?.Invoke(((IPEndPoint)socket.LocalEndPoint!).Port);
-                    return received == null ? new NetworkStream(socket,true) : new TracedStream(socket,received);
+                    return received == null ? new NetworkStream(socket,true) : new TracedStream(socket,received,readStatus);
                 }
                 catch (SocketException error) { socket?.Dispose(); lastError = error; }
                 catch { socket?.Dispose(); throw; }
@@ -167,13 +167,27 @@ internal static class TunWindows
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
     }
 
-    private sealed class TracedStream(Socket socket, Action received) : NetworkStream(socket,true)
+    private sealed class TracedStream(Socket socket, Action received, Action<string>? readStatus) : NetworkStream(socket,true)
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
-            var count = await base.ReadAsync(buffer,token);
-            if(count>0) received();
-            return count;
+            try
+            {
+                var count = await base.ReadAsync(buffer,token);
+                if(count>0) { received(); readStatus?.Invoke("данные"); }
+                else if(buffer.Length>0) readStatus?.Invoke("конец потока");
+                return count;
+            }
+            catch(IOException error) when(error.InnerException is SocketException)
+            {
+                readStatus?.Invoke("WinSock "+((SocketException)error.InnerException!).NativeErrorCode);
+                throw;
+            }
+            catch(SocketException error)
+            {
+                readStatus?.Invoke("WinSock "+error.NativeErrorCode);
+                throw;
+            }
         }
     }
 

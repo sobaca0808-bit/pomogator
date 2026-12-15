@@ -97,15 +97,25 @@ internal static class TunConnectivity
         {
             flowPort=0;
             bool received=false;
+            string readStatus="нет результата";
             var result=await PinnedHttps(validation => TunWindows.Http(record.Id, validation,host,
-                IPAddress.Parse(ip), p=>flowPort=p, ()=>received=true),token,host);
+                IPAddress.Parse(ip), p=>flowPort=p, ()=>received=true, status=>readStatus=status),token,host);
             if (flowPort>0)
             {
-                paths[flowPort]=ip;
-                evidence[flowPort]=new();
+                if(paths.ContainsKey(flowPort))
+                {
+                    lines.Add("Порт повторно использован. Трассировка неоднозначна и исключена из итога.");
+                    evidence.Remove(flowPort);
+                    paths.Remove(flowPort);
+                }
+                else
+                {
+                    paths[flowPort]=ip;
+                    evidence[flowPort]=new();
+                }
                 if(!result.Success) await Task.Delay(600,token);
             }
-            lines.Add($"Поток {ip}:443 · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received}");
+            lines.Add($"Поток {ip}:443 · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received} · последнее чтение {readStatus}");
             return result;
         }
         lines.Add("Пара A · 1.1.1.1:443 · TLS cloudflare-dns.com");
