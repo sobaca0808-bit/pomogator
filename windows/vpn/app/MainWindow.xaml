@@ -46,6 +46,7 @@
             </WrapPanel>
             <TextBlock x:Name="ModeHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
             <Button x:Name="FilterLab" Content="Проверить PPPoE · три режима и отчёт" Click="LabClick" Margin="0,0,0,8"/>
+            <Button x:Name="RasLab" Content="Сравнить PPPoE в окне Windows" Click="LabClick" Margin="0,0,0,8"/>
             <CheckBox x:Name="LaunchWithWindows" Content="Запускать приложение в трее вместе с Windows" Click="StartupClick"/>
           </StackPanel>
         </Border>

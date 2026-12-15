@@ -55,6 +55,32 @@ internal sealed class SystemProxy
     internal bool Active => active != null;
     internal bool HasRecovery => File.Exists(LocalData.Recovery);
 
+    // Keep the existing crash-recovery mechanism armed while the owner uses Internet Properties.
+    internal ProxyRecovery BeginNativeComparison(int port, Action<string> log)
+    {
+        if(active!=null || HasRecovery || AnyInUse() || WinInet.ReadEffective().InUse)
+            throw new VpnError("Занят системный прокси или ожидается восстановление.");
+        var name=RasProxyScope.Active() ?? throw new VpnError("Нет активного PPPoE.");
+        var ras=new WinInet(name);
+        var plan=ProxyControl.Prepare(ras,port) with {Connection=name};
+        if(plan.Before.Flags!=ProxyState.Direct || plan.Before.Bypass.Length!=0 || plan.Before.Server==plan.Applied.Server)
+            throw new VpnError("Опыт требует отключённого прокси RAS без исключений и автонастройки.");
+        var lan=new WinInet().Read();
+        var staged=plan.Before with {Server=plan.Applied.Server};
+        var pending=plan with {PendingAddress=staged};
+        LocalData.Save(LocalData.Recovery,pending);
+        active=pending;
+        if(ScopeChanged || ras.Read()!=plan.Before)throw new VpnError("Параметры RAS изменились.");
+        var observed=ras.WriteField(staged,true,log);
+        log($"Сравнение PPPoE · WinINet принял отдельный адрес {observed==staged}");
+        if(observed==staged)ras.WriteField(plan.Before,true,log);
+        if(ScopeChanged || ras.Read()!=plan.Before || new WinInet().Read()!=lan)
+            throw new VpnError("Не подтверждён исходный профиль перед открытием окна Windows.");
+        LocalData.Save(LocalData.Recovery,plan);
+        active=plan;
+        return plan;
+    }
+
     internal void Enable(int port, Action<string> log)
     {
         if (active != null || HasRecovery)

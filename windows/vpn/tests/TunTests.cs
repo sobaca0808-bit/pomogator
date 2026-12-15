@@ -163,7 +163,7 @@ internal static partial class NativeTunTests
                 TunConfig.Link(linkPort,linkId),readiness,dnsTarget,control:control,peer:uplinkAddress);
             var input=RandomNumberGenerator.GetBytes(32768);
             var output=RandomNumberGenerator.GetBytes(32768);
-            foreach(var binary in new[]{stock,executable})
+            foreach(var binary in new[]{stock,executable,executable,stock})
             {
                 var diag=new TunEngineDiagnostic();
                 string variant=Path.GetFileName(binary);

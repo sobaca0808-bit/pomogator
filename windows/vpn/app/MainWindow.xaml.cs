@@ -259,7 +259,7 @@ public partial class MainWindow : Window
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
         Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null;
-        FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
+        RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
         Servers.IsEnabled = Modes.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
@@ -309,11 +309,33 @@ public partial class MainWindow : Window
     });
 
     private bool labRunning, labCancelled, labClean;
+    private void CompareNative(int port)
+    {
+        var before=new WinInet().Read();
+        var plan=proxy.BeginNativeComparison(port,AddLog);
+        var process=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"rundll32.exe"))
+            {UseShellExecute=false};
+        process.ArgumentList.Add(Path.Combine(Environment.SystemDirectory,"shell32.dll")+",Control_RunDLL");
+        process.ArgumentList.Add(Path.Combine(Environment.SystemDirectory,"inetcpl.cpl")+",,4");
+        using var panel=System.Diagnostics.Process.Start(process);
+        var confirmed=MessageBox.Show(this,
+            $"В окне «Свойства браузера» выберите «Подключения» и «{plan.Connection}». Нажмите «Настройка» для этого подключения. Не меняйте LAN и данные входа.\n\nЗапишите исходные значения для возврата. Включите прокси для этого подключения. Адрес 127.0.0.1, порт {port}. Сохраните оба окна Windows кнопками ОК.\n\nТолько затем нажмите ОК здесь. Если нужного подключения нет, закройте окна без сохранения и нажмите «Отмена».",
+            Title,MessageBoxButton.OKCancel,MessageBoxImage.Information,MessageBoxResult.Cancel);
+        var saved=new WinInet(plan.Connection).Read();
+        var sameLan=new WinInet().Read()==before;
+        AddLog($"Сравнение PPPoE · окно Windows · адрес {saved.Server==plan.Applied.Server} · флаги {saved.Flags} · LAN без изменений {sameLan} · эффективный прокси {WinInet.ReadEffective()==plan.Applied}");
+        if(confirmed!=MessageBoxResult.OK || saved!=plan.Applied || !sameLan || proxy.ScopeChanged)
+            throw new VpnError("Штатная запись активного PPPoE не подтверждена или опыт отменён.");
+    }
+
     private async void LabClick(object sender, RoutedEventArgs e)
     {
         if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
         if (TunEgress.UsesQuic(profile)) { ReportProblem("Эксперимент требует профиль TCP."); return; }
-        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. После отключения проверяется обычный HTTPS без прокси. Для одной пробы 1.1.1.1:443 Packet Monitor временно запишет первые 54 байта пакетов, включая возможное начало данных. В отчёт попадут только признаки TCP и коды событий. Не запускайте другие записи PktMon во время проверки. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
+        bool native=sender==RasLab;
+        if(native && MessageBox.Show(this,"Отдельный опыт на активном PPPoE. Программа проверит запись выключенного адреса и вернёт исходное значение. Затем вам понадобится временно включить локальный прокси через окно Windows и подтвердить сохранение. Закройте приложения с чувствительным трафиком. При отказе отката потребуется вернуть исходные значения в этом окне. Продолжить?",
+            Title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        if (!native && MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. После отключения проверяется обычный HTTPS без прокси. Для одной пробы 1.1.1.1:443 Packet Monitor временно запишет первые 54 байта пакетов, включая возможное начало данных. В отчёт попадут только признаки TCP и коды событий. Не запускайте другие записи PktMon во время проверки. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
         labRunning = true;
@@ -321,7 +343,7 @@ public partial class MainWindow : Window
         labClean = true;
         try
         {
-            foreach (var mode in new[] { LocalMode, SystemMode, TunMode })
+            foreach (var mode in (native ? new[]{SystemMode} : new[] { LocalMode, SystemMode, TunMode }))
             {
                 if (labCancelled || closeRequested || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) break;
                 var originalRas = RasProxyScope.Active();
@@ -330,7 +352,8 @@ public partial class MainWindow : Window
                 var originalEffective = WinInet.ReadEffective();
                 mode.IsChecked = true;
                 AddLog("Эксперимент · " + mode.Content);
-                await ConnectAsync(FilterLab);
+                if(native && originalRas==null){AddLog("Сравнение отменено · нет активного PPPoE.");break;}
+                await ConnectAsync(sender);
                 if (closeRequested) return;
                 AddLog("Проверка · " + Status.Text + " · " + TrafficCheck.Text + " · " + SystemCheck.Text);
                 if (Connection.Active) await StopFromUi();
@@ -340,6 +363,8 @@ public partial class MainWindow : Window
                     bool exact=originalRas==RasProxyScope.Active() && originalLan==new WinInet().Read() &&
                         originalEntry==new WinInet(originalRas).Read() && originalEffective==WinInet.ReadEffective();
                     AddLog($"После {mode.Content} · исходные LAN, RAS и действующий прокси совпали {exact}");
+                    if(native && (!exact || proxy.HasRecovery))
+                        MessageBox.Show(this,"Возврат настроек не подтверждён. Откройте «Свойства браузера» → «Подключения» и верните исходные параметры прокси выбранного PPPoE. Затем запустите программу повторно.",Title,MessageBoxButton.OK,MessageBoxImage.Warning);
                     if (!exact || !labClean) {AddLog("Проверка прервана. Исходная сеть не подтверждена."); break;}
                 }
                 if (!closeRequested && !labCancelled && mode!=LocalMode && !proxy.HasRecovery &&
@@ -592,7 +617,8 @@ public partial class MainWindow : Window
             {
                 applyingSystem = true;
                 Detail.Text = "Применяем и проверяем настройки WinINet…";
-                await Task.Run(() => proxy.Enable(checkPort, line => Dispatcher.Invoke(() => AddLog(line))));
+                if(sender==RasLab) CompareNative(checkPort);
+                else await Task.Run(() => proxy.Enable(checkPort, line => Dispatcher.Invoke(() => AddLog(line))));
                 source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged) throw new VpnError("PPPoE изменилось во время применения прокси.");
                 Detail.Text = "Проверяем HTTPS через системный прокси Windows…";
