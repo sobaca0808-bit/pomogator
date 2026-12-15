@@ -18,7 +18,7 @@ index 35778e9..3b98f85 100644
  		}
  		err = t.luid.SetDNS(family, dns, nil)
 diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
-index 6051ba9..3cdbbbc 100644
+index 6051ba9..c7bb2e5 100644
 --- a/proxy/tun/tun_windows_wfp.go
 +++ b/proxy/tun/tun_windows_wfp.go
 @@ -5,4 +5,5 @@ package tun
@@ -47,7 +47,66 @@ index 6051ba9..3cdbbbc 100644
 +        return fwpmResult(procFwpmTransactionBegin0.Call(uintptr(engine),0))
  	}
  
-@@ -596,4 +610,18 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+@@ -447,7 +461,55 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+ 
+ 	// Each permit is soft. Other providers keep their usual authority to block.
+-	if err := addPomogatorPeerPermits(&pinner, appID, peer, add); err != nil {
+-		return err
+-	}
++    // Query the loaded executable independently of the Win32 launch path.
++    // Keep the entire peer tuple on every alternative image condition.
++    ids:=[]*fwpByteBlob{appID}
++    path:=make([]uint16,32768)
++    count:=uint32(len(path))
++    ok,_,_:=windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW").Call(
++        uintptr(windows.CurrentProcess()),1,uintptr(unsafe.Pointer(&path[0])),uintptr(unsafe.Pointer(&count)))
++    if ok!=0 && count>0 && count<uint32(len(path)) {
++        native:=windows.UTF16ToString(path[:count])
++        if strings.HasPrefix(strings.ToLower(native),`\device\`) {
++            words,err:=windows.UTF16FromString(strings.ToLower(native))
++            if err!=nil {return err}
++            data:=(*byte)(unsafe.Pointer(&words[0]))
++            n:=uint32(2*len(words))
++            if appID.size!=n || !slices.Equal(unsafe.Slice(appID.data,n),unsafe.Slice(data,n)) {
++                pinner.Pin(data)
++                ids=append(ids,&fwpByteBlob{size:n,data:data})
++                pinner.Pin(ids[1])
++            }
++        }
++    }
++    if os.Getenv("POMOGATOR_FILTER_LAB")=="1" && peer.protocol==windows.IPPROTO_TCP {
++        // Negative controls never grant access. Remove each filter by its
++        // dynamic id and check recovery before installing the next one.
++        addr:=peer.server.Addr().As4()
++        tuple:=[]fwpmFilterCondition0{
++            condition(&fwpmConditionIPProtocol,fwpUint8,uintptr(peer.protocol)),
++            condition(&fwpmConditionIPRemoteAddress,fwpUint32,uintptr(binary.BigEndian.Uint32(addr[:]))),
++            condition(&fwpmConditionIPRemotePort,fwpUint16,uintptr(peer.server.Port())),
++        }
++        check:=func(label string, fields []fwpmFilterCondition0) error {
++            var fid uint64
++            if err:=addFilter(engine,&sublayer.subLayerKey,&fwpmLayerALEAuthConnectV4,"Pomogator identity test",0,fwpActionBlock,weightBlock,&fid,fields...);err!=nil{return err}
++            if err:=fwpmResult(procFwpmTransactionCommit0.Call(uintptr(engine)));err!=nil{return err}
++            peer.checkpoint(label)
++            if err:=fwpmResult(modfwpuclnt.NewProc("FwpmFilterDeleteById0").Call(uintptr(engine),uintptr(fid)));err!=nil{return err}
++            peer.checkpoint("removed")
++            return fwpmResult(procFwpmTransactionBegin0.Call(uintptr(engine),0))
++        }
++        if err:=check("tuple",tuple);err!=nil{return err}
++        for i,id:=range ids {
++            label:="image"
++            if i==1 {label="native"}
++            pinner.Pin(id)
++            img:=condition(&fwpmConditionALEAppID,fwpByteBlobType,uintptr(unsafe.Pointer(id)))
++            if err:=check(label,append([]fwpmFilterCondition0{img},tuple...));err!=nil{return err}
++        }
++    }
++    for _,id:=range ids {
++        if err:=addPomogatorPeerPermits(&pinner,id,peer,add);err!=nil{return err}
++    }
+ 	// A connection goes through the TUN when its local address is the TUN's,
+ 	// and it also leaves, or arrives, through the TUN. The local address alone
+@@ -596,4 +658,18 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
  				}
  			}
 +            // Partition the outbound IPv4 default deny into the peer /32 and
@@ -66,14 +125,14 @@ index 6051ba9..3cdbbbc 100644
 +            }
  			if err := add(layer.key, "block allexceptlan", 0, fwpActionBlock, weightAllExceptLAN, remote(allExceptLAN...)...); err != nil {
  				return err
-@@ -641,5 +669,5 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+@@ -641,5 +717,5 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
  }
  
 -func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, conditions ...fwpmFilterCondition0) error {
 +func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, id *uint64, conditions ...fwpmFilterCondition0) error {
  	filter := fwpmFilter0{
  		displayData:         fwpmDisplayData0{name: utf16Ptr(name)},
-@@ -654,5 +682,5 @@ func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string
+@@ -654,5 +730,5 @@ func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string
  		filter.filterCondition = &conditions[0]
  	}
 -	if err := fwpmResult(procFwpmFilterAdd0.Call(uintptr(engine), uintptr(unsafe.Pointer(&filter)), 0, 0)); err != nil {

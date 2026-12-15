@@ -46,6 +46,11 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             if (System.Text.RegularExpressions.Regex.IsMatch(fields[1], @"^WFP/[0-9]{1,20}/(IN|OUT)[46]/(permit|block)/[0-9]{1,3}/[0-9]{1,3}$"))
                 stage = fields[1];
             var status = fields[2] switch { "OK" => "доступен", "DENIED" => "10013", "TIMEOUT" => "тайм-аут", "ERROR" => "ошибка", _ => null };
+            if (fields[1] is "tuple" or "image" or "native" or "removed")
+            {
+                stage = "Контроль " + fields[1];
+                if (fields[1] != "removed" && fields[2] == "DENIED") status = "совпадение";
+            }
             lock (stages) if (stage != null && status != null && stages.Count < 96) stages.Add(stage + " " + status);
             return;
         }
