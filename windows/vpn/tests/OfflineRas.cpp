@@ -11,7 +11,7 @@
 int wmain(int argc, wchar_t** argv) {
     if ((argc!=2 && argc!=3) || !GetEnvironmentVariableW(L"GITHUB_ACTIONS",nullptr,0)) return 1;
     std::wstring name=argv[1];
-    if (name.size()!=42 || name.substr(0,10)!=L"PMT-PPPoE-" ||
+    if (name.size()!=42 || (name.substr(0,10)!=L"PMT-PPPoE-" && name.substr(0,10)!=L"PMT-\u041F\u041F\u041F\u043E\u0415-") ||
         name.find_first_not_of(L"0123456789abcdef",10)!=std::wstring::npos) return 2;
     if(argc==3) {
         if(wcscmp(argv[2],L"--cleanup")) return 8;

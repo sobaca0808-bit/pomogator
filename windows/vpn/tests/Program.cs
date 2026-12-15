@@ -315,10 +315,10 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     var windows = new WinInet();
     var initial = windows.Read();
     Assert(!initial.InUse);
-    foreach(var key in new[]{"PMT_DISPOSABLE_RAS","PMT_OFFLINE_BROADBAND"})
+    foreach(var key in new[]{"PMT_DISPOSABLE_RAS","PMT_OFFLINE_BROADBAND","PMT_UNICODE_BROADBAND"})
     {
         if(Environment.GetEnvironmentVariable(key) is not { } entry) continue;
-        var prefix=key=="PMT_DISPOSABLE_RAS"?"Помогатор RAS ":"PMT-PPPoE-";
+        var prefix=key=="PMT_DISPOSABLE_RAS"?"Помогатор RAS ":key=="PMT_UNICODE_BROADBAND"?"PMT-ПППоЕ-":"PMT-PPPoE-";
         Assert(entry.StartsWith(prefix) && Guid.TryParseExact(entry[prefix.Length..],"N",out _));
         Console.WriteLine("Experiment "+key);
         var named=new WinInet(entry);
@@ -326,8 +326,10 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
         var stage=plan.Before with {Server=plan.Applied.Server};
         try
         {
+            using var connections=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections");
+            var exists=connections?.GetValue(entry) is byte[];
             named.Write(plan.Applied);
-            Console.WriteLine($"RAS fixture combined={named.Read()==plan.Applied}");
+            Console.WriteLine($"RAS fixture combined={named.Read()==plan.Applied}, exact HKCU before={exists}, after={connections?.GetValue(entry) is byte[]}");
             if(named.Read()==plan.Applied) named.Write(plan.Before);
             Assert(named.Read()==plan.Before);
             var serverState=named.WriteField(stage,true,Console.WriteLine);

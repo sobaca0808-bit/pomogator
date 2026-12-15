@@ -59,14 +59,23 @@ jobs:
             & .\OfflineRas.exe $broadband
             if ($LASTEXITCODE -eq 0) { $env:PMT_OFFLINE_BROADBAND = $broadband }
             else { throw "Offline broadband profile unavailable: $LASTEXITCODE" }
+            $second = 'PMT-ПППоЕ-' + [guid]::NewGuid().ToString('N')
+            & .\OfflineRas.exe $second
+            if ($LASTEXITCODE -ne 0) { throw "Unicode PPPoE fixture failed ($LASTEXITCODE)" }
+            $env:PMT_UNICODE_BROADBAND = $second
             dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
+            if ($env:PMT_UNICODE_BROADBAND) {
+              & .\OfflineRas.exe $second --cleanup
+              $secondCleanup = $LASTEXITCODE
+            }
             if ($env:PMT_OFFLINE_BROADBAND) {
               & .\OfflineRas.exe $broadband --cleanup
               $cleanup = $LASTEXITCODE
             }
             Remove-VpnConnection -Name $entry -Force -ErrorAction Stop
+            if ($env:PMT_UNICODE_BROADBAND -and $secondCleanup -ne 0) { throw "Unicode cleanup failed ($secondCleanup)" }
             if ($env:PMT_OFFLINE_BROADBAND -and $cleanup -ne 0) { throw "Fixture cleanup failed ($cleanup)" }
           }
       - name: Verify WPF and tray, render screenshots
