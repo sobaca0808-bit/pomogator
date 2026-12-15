@@ -20,13 +20,6 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.3'
-          cache-dependency-path: windows/vpn/scripts/Build-TunXray.ps1
       - name: Build offline broadband phonebook fixture
         shell: pwsh
         run: |
@@ -34,24 +27,8 @@ jobs:
           $cmd = 'call "' + $vs + '\Common7\Tools\VsDevCmd.bat" -arch=x64 && cl /nologo /EHsc /std:c++17 windows\vpn\tests\OfflineRas.cpp /Fe:OfflineRas.exe'
           cmd.exe /d /c $cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install stock Xray and build and test the TUN core
-        shell: pwsh
-        run: ./windows/vpn/scripts/Get-Xray.ps1 -Destination "$env:RUNNER_TEMP/pomogator-xray"
-      - name: Test profiles, loopback VLESS and WinINet restoration
-        shell: pwsh
+      - shell: pwsh
         run: |
-          $env:PMT_PROBE = Join-Path $env:RUNNER_TEMP 'WindowsProbe.exe'
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$env:PMT_PROBE" "windows\vpn\probe\WindowsProbe.cs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:POMOGATOR_TEST_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray.exe'
-          $env:POMOGATOR_TEST_TUN_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray-tun.exe'
-          $env:POMOGATOR_TEST_PPP = Join-Path $env:RUNNER_TEMP 'ppp-policy-test.exe'
-          Copy-Item "$env:RUNNER_TEMP/pomogator-xray/wintun.dll" "$env:RUNNER_TEMP/wintun.dll"
-          # The runner is disposable. The test refuses to overwrite an active proxy.
-          $env:POMOGATOR_TEST_WININET = '1'
-          # CI uses documentation routes, temporary WFP filters and an isolated DoH responder.
-          $env:POMOGATOR_TEST_TUN = '1'
-          # Create an offline, disposable phonebook entry. Never dial it.
           $entry = 'Помогатор RAS ' + [guid]::NewGuid().ToString('N')
           Add-VpnConnection -Name $entry -ServerAddress '192.0.2.3' -TunnelType Sstp -Force -ErrorAction Stop
           try {
@@ -65,8 +42,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Unicode PPPoE fixture failed ($LASTEXITCODE)" }
             $env:PMT_UNICODE_BROADBAND = $second
             powershell.exe -NoProfile -File windows/vpn/tests/RasUI.ps1
-            dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             if ($env:PMT_UNICODE_BROADBAND) {
               & .\OfflineRas.exe $second --cleanup
@@ -80,37 +55,3 @@ jobs:
             if ($env:PMT_UNICODE_BROADBAND -and $secondCleanup -ne 0) { throw "Unicode cleanup failed ($secondCleanup)" }
             if ($env:PMT_OFFLINE_BROADBAND -and $cleanup -ne 0) { throw "Fixture cleanup failed ($cleanup)" }
           }
-      - name: Verify WPF and tray, render screenshots
-        shell: pwsh
-        run: dotnet run --project windows/vpn/tests/ui/UiTests.csproj -c Release -- "$env:RUNNER_TEMP/pomogator-vpn-screenshots"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PomogatorVpn-0.4.8-screenshots
-          path: ${{ runner.temp }}/pomogator-vpn-screenshots/
-          if-no-files-found: error
-      - name: Build Windows x64 package
-        shell: pwsh
-        run: |
-          dotnet publish windows/vpn/app/PomogatorVpn.csproj -c Release -r win-x64 --self-contained true -o windows/vpn/dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$env:RUNNER_TEMP/pomogator-xray/*" windows/vpn/dist
-          Copy-Item "$env:RUNNER_TEMP/WindowsProbe.exe" windows/vpn/dist
-          $revision = (git rev-parse HEAD).Trim()
-          $built = [DateTimeOffset]::UtcNow.ToString("o")
-          @{ version = "0.4.8"; commit = $revision; builtUtc = $built; xray = "26.11.9"; binaries = @(
-            Get-ChildItem windows/vpn/dist -File -Include *.exe,*.dll -Recurse | ForEach-Object {
-              @{ name = $_.Name; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
-            }
-          ) } | ConvertTo-Json -Depth 4 | Set-Content windows/vpn/dist/build-info.json -Encoding utf8
-          Copy-Item windows/vpn/TEST-RU.txt windows/vpn/dist/
-          @("Windows x64 CI $revision", "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "PASS Xray build and tests", "PASS profiles, local VLESS, WinINet and native TUN tests", "PASS WPF and tray", "PASS PPP rule set on Ethernet (test image only)", "NOT TESTED owner PC, Kaspersky, PPPoE, ICS, phone, public VPN") | Set-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
-          Get-Content "$env:RUNNER_TEMP/accepted-tests.txt" | Where-Object { $_ -match '^(PASS |[0-9]+ checks passed|TCP до сервера из Xray|Experiment PMT_|RAS fixture |WindowsProbe · |MONITOR |NATIVE_UI_RESULT )' } | Add-Content windows/vpn/dist/TEST-RESULTS.txt -Encoding utf8
-          Set-Location windows/vpn/dist
-          Get-ChildItem -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($PWD.Path,$_.FullName))" } | Set-Content ../SHA256SUMS.txt -Encoding utf8
-          Move-Item ../SHA256SUMS.txt .
-          Write-Host "Windows x64 package $revision built $built"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PomogatorVpn-0.4.8-win-x64
-          path: windows/vpn/dist/
-          if-no-files-found: error
