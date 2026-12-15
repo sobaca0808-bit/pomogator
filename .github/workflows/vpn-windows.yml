@@ -26,6 +26,13 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: windows/vpn/scripts/Build-TunXray.ps1
+      - name: Build offline broadband phonebook fixture
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $cmd = 'call "' + $vs + '\Common7\Tools\VsDevCmd.bat" -arch=x64 && cl /nologo /EHsc /std:c++17 windows\vpn\tests\OfflineRas.cpp /Fe:OfflineRas.exe'
+          cmd.exe /d /c $cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install stock Xray and build and test the TUN core
         shell: pwsh
         run: ./windows/vpn/scripts/Get-Xray.ps1 -Destination "$env:RUNNER_TEMP/pomogator-xray"
@@ -48,9 +55,17 @@ jobs:
           Add-VpnConnection -Name $entry -ServerAddress '192.0.2.3' -TunnelType Sstp -Force -ErrorAction Stop
           try {
             $env:PMT_DISPOSABLE_RAS = $entry
+            $broadband = 'PMT-PPPoE-' + [guid]::NewGuid().ToString('N')
+            & .\OfflineRas.exe $broadband
+            if ($LASTEXITCODE -eq 0) { $env:PMT_OFFLINE_BROADBAND = $broadband }
+            else { Write-Warning "Offline broadband profile unavailable: $LASTEXITCODE" }
             dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath "$env:RUNNER_TEMP/accepted-tests.txt"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
+            if ($env:PMT_OFFLINE_BROADBAND) {
+              Add-Type -Namespace PMT -Name Cleanup -MemberDefinition '[System.Runtime.InteropServices.DllImport("rasapi32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)] public static extern uint RasDeleteEntryW(string book,string entry);'
+              if ([PMT.Cleanup]::RasDeleteEntryW($null,$broadband) -ne 0) { throw 'Fixture cleanup failed' }
+            }
             Remove-VpnConnection -Name $entry -Force -ErrorAction Stop
           }
       - name: Verify WPF and tray, render screenshots
