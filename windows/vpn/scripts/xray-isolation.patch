@@ -18,7 +18,7 @@ index 35778e9..3b98f85 100644
  		}
  		err = t.luid.SetDNS(family, dns, nil)
 diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
-index 6051ba9..ea8aef3 100644
+index 6051ba9..3cdbbbc 100644
 --- a/proxy/tun/tun_windows_wfp.go
 +++ b/proxy/tun/tun_windows_wfp.go
 @@ -5,4 +5,5 @@ package tun
@@ -47,14 +47,33 @@ index 6051ba9..ea8aef3 100644
 +        return fwpmResult(procFwpmTransactionBegin0.Call(uintptr(engine),0))
  	}
  
-@@ -641,5 +655,5 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+@@ -596,4 +610,18 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
+ 				}
+ 			}
++            // Partition the outbound IPv4 default deny into the peer /32 and
++            // the 32 disjoint sibling prefixes. No endpoint is exempted.
++            if layer.key == &fwpmLayerALEAuthConnectV4 && len(allExceptLAN)==1 && allExceptLAN[0].Bits()==0 {
++                addr:=peer.server.Addr()
++                if err:=add(layer.key,"peer default deny",0,fwpActionBlock,weightBlock,remote(netip.PrefixFrom(addr,32))...);err!=nil{return err}
++                var rest []netip.Prefix
++                for bit:=0;bit<32;bit++ {
++                    b:=addr.As4()
++                    b[bit/8]^=1<<uint(7-bit%8)
++                    rest=append(rest,netip.PrefixFrom(netip.AddrFrom4(b),bit+1).Masked())
++                }
++                if err:=add(layer.key,"non-peer default deny",0,fwpActionBlock,weightAllExceptLAN,remote(rest...)...);err!=nil{return err}
++                continue
++            }
+ 			if err := add(layer.key, "block allexceptlan", 0, fwpActionBlock, weightAllExceptLAN, remote(allExceptLAN...)...); err != nil {
+ 				return err
+@@ -641,5 +669,5 @@ func addLeakFilters(engine windows.Handle, tun winipcfg.LUID, block leakFilters,
  }
  
 -func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, conditions ...fwpmFilterCondition0) error {
 +func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string, flags, action uint32, weight uint8, id *uint64, conditions ...fwpmFilterCondition0) error {
  	filter := fwpmFilter0{
  		displayData:         fwpmDisplayData0{name: utf16Ptr(name)},
-@@ -654,5 +668,5 @@ func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string
+@@ -654,5 +682,5 @@ func addFilter(engine windows.Handle, sublayer, layer *windows.GUID, name string
  		filter.filterCondition = &conditions[0]
  	}
 -	if err := fwpmResult(procFwpmFilterAdd0.Call(uintptr(engine), uintptr(unsafe.Pointer(&filter)), 0, 0)); err != nil {

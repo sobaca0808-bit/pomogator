@@ -26,7 +26,7 @@ internal static class PhysicalPeerTests
         do { ready = Xray.FreePort(); } while (ready == target.Control.Port);
         // The only route we add is a documentation /32. Block physical TCP to the chosen
         // peer on 443 for other applications; leave the runner's DNS and CI services reachable.
-        var fixture = JsonNode.Parse(TunConfig.CreateEngine(recovery.Id, routes, [target.Peer + "/32:tcp/443"],
+        var fixture = JsonNode.Parse(TunConfig.CreateEngine(recovery.Id, routes, executable.EndsWith("ppp-policy-test.exe") ? new[] { "allexceptlan", "[::/0]:all", "misconfigtun" } : new[] { target.Peer + "/32:tcp/443" },
             target.Outbound, ready, marker.ToString(), control: target.Control, peer: target.Peer))!;
         // Neither background DNS nor any other packet entering Wintun belongs to this
         // egress-only test. Only the authenticated loopback control may use the redirect.
@@ -47,7 +47,7 @@ internal static class PhysicalPeerTests
                     return state.Ready && !diagnostic.Started ? state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
                 }, () => tunnel.Running, TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(150), token);
                 Console.WriteLine(diagnostic.Stages);
-                if (diagnostic.Stages == null || diagnostic.Stages.Split(" → ").Length < 6 || (executable.EndsWith("ppp-policy-test.exe") && !diagnostic.Stages.Contains("WFP/")))
+                if (diagnostic.Stages == null || diagnostic.Stages.Split(" → ").Length < 6 || (executable.EndsWith("ppp-policy-test.exe") && (!diagnostic.Stages.Contains("/OUT4/block/0/32") || !diagnostic.Stages.Contains("/OUT4/block/4/1") || diagnostic.Stages.Contains("10013"))))
                     throw new InvalidOperationException("Missing TCP phase results");
                 if (!observed.Ready)
                     throw new InvalidOperationException("Egress fixture did not confirm its interface, DNS and routes: " + observed.Failure);
