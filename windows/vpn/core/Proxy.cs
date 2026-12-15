@@ -15,7 +15,7 @@ public sealed record ProxyState(uint Flags, string Server, string Bypass, string
     internal ProxyState ForLoopback(int port) => this with { Flags = Direct | ExplicitProxy, Server = $"127.0.0.1:{port}" };
 }
 
-public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null, ProxyRecovery? Lan = null, bool Legacy = false, byte[]? RasOriginal = null, byte[]? RasInstalled = null);
+public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null, ProxyRecovery? Lan = null, bool Legacy = false, byte[]? RasOriginal = null, byte[]? RasInstalled = null, ProxyState? PendingAddress = null);
 
 public enum RestoreResult { Restored, AlreadyRestored, ChangedElsewhere }
 
@@ -118,7 +118,7 @@ public static class ProxyControl
     {
         var current = settings.Read();
         if (current == recovery.Before) return RestoreResult.AlreadyRestored;
-        if (current != recovery.Applied) return RestoreResult.ChangedElsewhere;
+        if (current != recovery.Applied && current != recovery.PendingAddress) return RestoreResult.ChangedElsewhere;
         settings.Write(recovery.Before);
         if (settings.Read() != recovery.Before)
             throw new VpnError("Windows не подтвердила восстановление прокси. Сохранена запись восстановления.");

@@ -91,9 +91,10 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
         }
     }
 
-    public ProxyState Read()
+    public ProxyState Read() => ReadOptions(FlagsUi);
+    private ProxyState ReadOptions(uint flags)
     {
-        var options = new[] { new Option { Id = FlagsUi }, new Option { Id = Server },
+        var options = new[] { new Option { Id = flags }, new Option { Id = Server },
             new Option { Id = Bypass }, new Option { Id = Pac } };
         var list = Build(options);
         try
@@ -112,6 +113,44 @@ internal sealed class WinInet(string? connection = null) : IProxySettings
             }
             Marshal.FreeHGlobal(list.Options);
             Marshal.FreeHGlobal(list.Connection);
+        }
+    }
+
+    // WinINet only. No raw registry construction. The original DIRECT entry
+    // remains disabled until its own endpoint has been read back exactly.
+    internal ProxyState WriteField(ProxyState desired, bool address, Action<string> log)
+    {
+        if(string.IsNullOrEmpty(connection)) throw new InvalidOperationException();
+        var value=address ? Marshal.StringToHGlobalUni(desired.Server) : new IntPtr(desired.Flags);
+        OptionList list=default;
+        try
+        {
+            list=Build(new[]{new Option { Id=address?Server:Flags, Value=value }});
+            var label=address?"адрес":"флаг";
+            if(!InternetSetOption(IntPtr.Zero,PerConnectionOption,ref list,list.Size))
+            {
+                var code=Marshal.GetLastWin32Error();
+                log($"RAS · {label} · ошибка Windows {code}, индекс {list.ErrorOption}");
+                throw new Win32Exception(code);
+            }
+            void Inspect(string stage)
+            {
+                var saved=Read();
+                var current=ReadOptions(Flags);
+                log($"RAS · {label} · {stage} · сохранено {saved==desired}, рабочие параметры совпали {current==desired}, флаги {saved.Flags}/{current.Flags}, адрес совпал {saved.Server==desired.Server}");
+            }
+            Inspect("до уведомления");
+            Refresh();
+            Inspect("после уведомления");
+            Thread.Sleep(250);
+            Inspect("после ожидания");
+            return Read();
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(list.Connection);
+            Marshal.FreeHGlobal(list.Options);
+            if(address) Marshal.FreeHGlobal(value);
         }
     }
 

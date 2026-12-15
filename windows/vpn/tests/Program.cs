@@ -12,6 +12,16 @@ const string Id = "10000000-0000-4000-8000-000000000001"; // Synthetic fixture, 
 const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
+Test("Rollback after isolated RAS endpoint write preserves external changes", () => {
+    var before = new ProxyState(1,"old:8100","<local>","");
+    var ras=new FakeProxy(before);
+    var plan=ProxyControl.Prepare(ras,3476);
+    plan=plan with {PendingAddress=before with {Server=plan.Applied.Server}};
+    ras.State=plan.PendingAddress!;
+    Assert(ProxyControl.Restore(ras,plan)==RestoreResult.Restored && ras.State==before);
+    ras.State=before with {Server="other:8080"};
+    Assert(ProxyControl.Restore(ras,plan)==RestoreResult.ChangedElsewhere && ras.State.Server=="other:8080");
+});
 Test("Flow traces keep TCP ports separate, drop raw data and drain once", () => {
     var probe=new TunEngineDiagnostic();
     foreach(var item in new[]{"40123 win-data","40123 dispatch","40124 tun-rst","40123 dispatch-up","40123 dispatch-down","40123 tun-data","40123 unknown"})

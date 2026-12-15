@@ -76,7 +76,12 @@ internal sealed class SystemProxy
         void Snapshot(string stage)
         {
             if(!SameScope()) throw new VpnError("Сменился пользователь или точное имя RAS.");
-            if(connection!=null) log(stage+" · SID и имя RAS совпадают с исходными · "+RasProxyScope.Describe(connection));
+            if(connection!=null && stage=="до записи")
+            {
+                using var policy=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings");
+                using var profile=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Connections);
+                log($"RAS · политика общего прокси {policy?.GetValue("ProxySettingsPerUser") is 0}, запись профиля HKCU существует {profile?.GetValue(connection) is byte[]}");
+            }
             var ras = settings.Read();
             var effective = WinInet.ReadEffective();
             var local = lan.Read();
@@ -100,6 +105,30 @@ internal sealed class SystemProxy
         }
         else
         {
+            if (recovery.Before.Flags==ProxyState.Direct && recovery.Before.Pac.Length==0 &&
+                recovery.Before.Server.Length>0 && recovery.Before.Server!=recovery.Applied.Server)
+            {
+                // Both transitions are recoverable even if the app stops between writes.
+                var staged=recovery.Before with { Server=recovery.Applied.Server };
+                recovery=recovery with { PendingAddress=staged };
+                LocalData.Save(LocalData.Recovery,recovery);
+                active=recovery;
+                bool Safe(ProxyState ras) => SameScope() && settings.Read()==ras && lan.Read()==priorLan;
+                if(!Safe(recovery.Before)) throw new VpnError("RAS изменился перед записью адреса.");
+                var intermediate=settings.WriteField(staged,true,log);
+                if(intermediate==staged)
+                {
+                    if(!Safe(staged)) throw new VpnError("Параметры изменились до включения прокси.");
+                    if(settings.WriteField(recovery.Applied,false,log)!=recovery.Applied)
+                        throw new VpnError("RAS принял адрес, но не подтвердил включение прокси.");
+                    if(!SameScope() || lan.Read()!=priorLan) throw new VpnError("LAN изменилась во время настройки RAS.");
+                    ProxyControl.Apply(lan,recovery.Lan!);
+                    Snapshot("раздельная запись RAS и LAN");
+                    return;
+                }
+                if(!Safe(recovery.Before)) throw new VpnError("Получены посторонние настройки RAS. Запись остановлена.");
+                log("RAS · отдельная запись адреса не сохранилась, флаг включения не менялся.");
+            }
             bool bound = ProxyControl.ApplyPair(lan, settings, recovery, WinInet.Refresh, log,
                 SameScope);
             Snapshot("после WinINet W");
@@ -327,6 +356,13 @@ internal sealed class SystemProxy
         }
         try
         {
+            if (record.PendingAddress is { } pending && !record.Legacy && record.Connection!=null)
+            {
+                if (primary.Read()==record.Applied && primary.WriteField(pending,false,_=>{})!=pending)
+                    throw new VpnError("Не подтверждено отключение прокси RAS.");
+                if (primary.Read()==pending && primary.WriteField(record.Before,true,_=>{})!=record.Before)
+                    throw new VpnError("Не подтверждён возврат адреса RAS.");
+            }
             if (record.Legacy && primary.Read() == record.Applied)
                 primary.WriteLegacy(record.Before);
         }
