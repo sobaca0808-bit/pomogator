@@ -852,7 +852,18 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     for (var cycle = 1; cycle <= 10; cycle++)
         await TestAsync($"Native Wintun cycle {cycle}/10: duplex TLS VLESS, UDP/TCP DNS and recovery", () => NativeTunTests.Run(tunnelExecutable));
     if (Environment.GetEnvironmentVariable("POMOGATOR_TEST_PPP") is { } pppImage)
+    {
         await TestAsync("PPP policy on Ethernet: Xray TLS allowed, other executable blocked and access restored", () => PhysicalPeerTests.Run(pppImage));
+        var directory = Directory.CreateTempSubdirectory("СИНТЕЗ МЕРЫ — Проверка ");
+        try
+        {
+            var alternate = Path.Combine(directory.FullName, Path.GetFileName(pppImage));
+            File.Copy(pppImage,alternate);
+            File.Copy(Path.Combine(Path.GetDirectoryName(pppImage)!, "wintun.dll"), Path.Combine(directory.FullName,"wintun.dll"));
+            await TestAsync("PPP identity and full filter policy under Cyrillic path with spaces", () => PhysicalPeerTests.Run(alternate));
+        }
+        finally { directory.Delete(true); }
+    }
     await TestAsync("Scoped TUN filter permits a physical TLS peer only to the tunnel transport", () => PhysicalPeerTests.Run(tunnelExecutable));
 }
 
