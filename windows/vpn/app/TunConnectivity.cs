@@ -75,6 +75,8 @@ internal static class TunConnectivity
         Task<TunTrafficSample> Capture() => TunTrafficSample.Capture(record.Id, session.DiagnosticsPort, session.EnginePid, token);
 
         int flowPort=0;
+        var paths = new Dictionary<int,string>();
+        var evidence = new Dictionary<int,HashSet<string>>();
         var previous = await Capture();
         // Compare the two DNS-independent probes before launching our own DNS retries.
         TunProbe? control = null;
@@ -97,6 +99,12 @@ internal static class TunConnectivity
             bool received=false;
             var result=await PinnedHttps(validation => TunWindows.Http(record.Id, validation,host,
                 IPAddress.Parse(ip), p=>flowPort=p, ()=>received=true),token,host);
+            if (flowPort>0)
+            {
+                paths[flowPort]=ip;
+                evidence[flowPort]=new();
+                if(!result.Success) await Task.Delay(600,token);
+            }
             lines.Add($"Поток {ip}:443 · TLS {host} · TCP установлен {flowPort!=0} · получены байты сокетом Windows {received}");
             return result;
         }
@@ -113,7 +121,7 @@ internal static class TunConnectivity
             var alt=primary with { Destination="8.8.8.8" };
             var local=await PinnedHttps(validation=>TunControlProbe.Client(alt,session.EnginePid,"dns.google",validation),token,"dns.google");
             lines.Add(local.Line("Пара B · локальный вход 8.8.8.8:443 · TLS dns.google"));
-            _=await session.SampleEvents(token);
+            await AddEngineEvents("Пара B · локальный вход");
             var baseline=await Capture();
             var other=await Tunnel(alt.Destination,"dns.google");
             afterHttps=await Capture();
@@ -163,6 +171,12 @@ internal static class TunConnectivity
             lines.Add("HTTPS доступен, но двусторонний рост счётчиков TUN и VLESS не подтверждён.");
             https = new(false, "Недостаточно данных о прохождении трафика TUN и VLESS", https.Milliseconds);
         }
+        foreach(var (p,marks) in evidence)
+        {
+            if(marks.Count==0) {lines.Add($"Поток {paths[p]} · трассировка отсутствует");continue;}
+            string Seen(string label)=>marks.Contains(label)?"да":"не наблюдалось";
+            lines.Add($"Поток {paths[p]} · подготовка {Seen("tun-data")} · возврат SendPacket {Seen("tun-submitted")} · ACK первого сегмента {Seen("win-ack-first")} · повтор {Seen("tun-repeat")} · RST от Windows {Seen("win-rst")} · RST в сторону Windows {Seen("tun-rst")}");
+        }
         return new TunChecks(directResult, windowsResult, https, lines.ToArray(), pinned, control);
 
         async Task AddEngineEvents(string phase)
@@ -172,7 +186,13 @@ internal static class TunConnectivity
                 foreach (var item in events)
                 {
                     if (!item.StartsWith("FLOW/")) lines.Add($"{phase} · Xray · {item}");
-                    else if (item.StartsWith($"FLOW/{flowPort}/")) lines.Add($"{phase} · тот же TCP-поток · " + item.Split('/')[2]);
+                    else
+                    {
+                        var f=item.Split('/');
+                        if(f.Length!=3 || !int.TryParse(f[1],out var p) || !paths.TryGetValue(p,out var ip)) continue;
+                        evidence[p].UnionWith(f[2].Split(" → "));
+                        lines.Add($"Поток {ip} · "+f[2]);
+                    }
                 }
             else lines.Add($"{phase} · Xray · {(events == null ? "события недоступны" : "распознанных событий нет")}.");
         }

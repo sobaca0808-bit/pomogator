@@ -48,7 +48,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             var f=line.Split(' ');
             if(f.Length!=3 || !ushort.TryParse(f[1],out var n) || n==0 ||
                 f[2] is not ("dispatch" or "dispatch-up" or "dispatch-down" or "stack-write-error" or
-                    "win-data" or "win-syn" or "win-fin" or "win-rst" or "tun-data" or "tun-syn" or "tun-fin" or "tun-rst")) return;
+                    "win-ack-first" or "tun-submitted" or "tun-repeat" or "tun-closed" or "tun-ring-full" or "tun-alloc-failed" or "win-data" or "win-syn" or "win-fin" or "win-rst" or "tun-data" or "tun-syn" or "tun-fin" or "tun-rst")) return;
             lock(flows)
             {
                 if(!flows.TryGetValue(n,out var list))

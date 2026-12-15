@@ -429,7 +429,7 @@ internal static class NativeTunTests
                     await Task.Delay(250,timeLimit.Token);
                     var stages=crashDiagnostic.TakeEvents().SingleOrDefault(e=>e.StartsWith($"FLOW/{sourcePort}/"));
                     Require(received && sourcePort>0 && stages!=null &&
-                        new[]{"win-data","dispatch-up","dispatch-down","tun-data"}.All(x=>stages.Contains(x)),
+                        new[]{"win-data","dispatch-up","dispatch-down","tun-data","tun-submitted","win-ack-first"}.All(x=>stages.Contains(x)),
                         "Missing per-flow evidence: "+stages);
                     Console.WriteLine("PASS Wintun flow to Windows socket: "+stages);
                 }

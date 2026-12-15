@@ -41,8 +41,24 @@ index 59b643b..d6a7fcf 100644
 +    if err!=nil {fmt.Fprintln(os.Stderr,"PMT_FLOW",w.port,"stack-write-error")}
 +    return err
 +}
+diff --git a/proxy/tun/pomogator_windows_test.go b/proxy/tun/pomogator_windows_test.go
+index 3b27b86..25d33ec 100644
+--- a/proxy/tun/pomogator_windows_test.go
++++ b/proxy/tun/pomogator_windows_test.go
+@@ -122,2 +122,11 @@ func TestPomogatorPeerNativeWFP(t *testing.T) {
+ 	}
+ }
++
++func TestPomogatorFirstAck(t *testing.T) {
++    w:=traceWindow{first:0xfffffff0,end:16,sent:true}
++    if w.confirms(0xfffffff0)||w.confirms(15)||!w.confirms(16)||!w.confirms(20) {t.Fatal("invalid sequence arithmetic")}
++    w.confirmed=true
++    if w.confirms(16){t.Fatal("duplicate ACK")}
++    w=traceWindow{}
++    if w.confirms(0){t.Fatal("acknowledged unsent data")}
++}
 diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
-index 35778e9..4307ff8 100644
+index 35778e9..3cd08a2 100644
 --- a/proxy/tun/tun_windows.go
 +++ b/proxy/tun/tun_windows.go
 @@ -5,4 +5,6 @@ package tun
@@ -52,7 +68,13 @@ index 35778e9..4307ff8 100644
 + "os"
  	"context"
  	"crypto/md5"
-@@ -212,5 +214,6 @@ startOver:
+@@ -36,4 +38,5 @@ func procyield(cycles uint32)
+ // then create a network interface, whose packets are read and written through a Wintun session
+ type WindowsTun struct {
++ trace traceTable
+ 	sync.RWMutex
+ 
+@@ -212,5 +215,6 @@ startOver:
  			}
  		}
 -		ipif, err := t.luid.IPInterface(family)
@@ -60,51 +82,108 @@ index 35778e9..4307ff8 100644
 +        ipif, err := t.luid.IPInterface(family)
  		if err != nil {
  			if ignored(family, errors.New("unable to get the interface").Base(err)) {
-@@ -242,5 +245,5 @@ startOver:
+@@ -242,5 +246,5 @@ startOver:
  		}
  		if family == windows.AF_INET && retryTimes == 1 {
 -			peer.checkpoint("ipv4")
 +			peer.checkpoint("metric")
  		}
  		err = t.luid.SetDNS(family, dns, nil)
-@@ -581,5 +584,6 @@ func (t *WindowsTun) WritePacket(header, payload []byte) error {
- 	}
- 	copy(packet[copy(packet, header):], payload)
+@@ -572,15 +576,20 @@ func (t *WindowsTun) WritePacket(header, payload []byte) error {
+ 	t.RLock()
+ 	defer t.RUnlock()
+-	if t.closed {
+-		return windows.ERROR_HANDLE_EOF
+-	}
+-
+-	packet, err := t.session.AllocateSendPacket(len(header) + len(payload))
+-	if err != nil {
+-		return err
+-	}
+-	copy(packet[copy(packet, header):], payload)
 -	t.session.SendPacket(packet)
-+	pairedPacket(packet,true)
-+ t.session.SendPacket(packet)
- 
+-
++    var meta traceSegment
++    var traced bool
++    if pairedLab {meta,traced=segment(header,true)}
++    if t.closed {
++        if traced {meta.mark("tun-closed")}
++        return windows.ERROR_HANDLE_EOF
++    }
++    packet,err:=t.session.AllocateSendPacket(len(header)+len(payload))
++    if err!=nil{
++        if traced {
++            if go_errors.Is(err,windows.ERROR_BUFFER_OVERFLOW){meta.mark("tun-ring-full")}else{meta.mark("tun-alloc-failed")}
++        }
++        return err
++    }
++    copy(packet[copy(packet,header):],payload)
++    if traced { t.trace.submit(meta,func(){t.session.SendPacket(packet)}) }else{t.session.SendPacket(packet)}
  	return nil
-@@ -596,5 +600,6 @@ func (t *WindowsTun) ReadPacket(b []byte) ([]byte, error) {
+ }
+@@ -596,5 +605,6 @@ func (t *WindowsTun) ReadPacket(b []byte) ([]byte, error) {
  		packet, err := t.session.ReceivePacket()
  		if err == nil {
 -			n := copy(b, packet)
-+			pairedPacket(packet,false)
++			if pairedLab {t.trace.fromWindows(packet)}
 + n := copy(b, packet)
  			t.session.ReleaseReceivePacket(packet)
  			t.RUnlock()
-@@ -702,2 +707,22 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
+@@ -702,2 +712,55 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
  	return net.InterfaceByIndex(int(index))
  }
 +
-+func pairedPacket(p []byte,back bool) {
-+    if !pairedLab || len(p)<40 || p[0]>>4!=4 || p[9]!=6 { return }
++type traceKey struct {src,dst uint32; local,remote uint16}
++type traceSegment struct {key traceKey; seq,ack uint32; flags byte; data int}
++type traceWindow struct {first,end uint32; sent,confirmed bool}
++func (w *traceWindow) confirms(ack uint32)bool {
++    return w.sent && !w.confirmed && int32(ack-w.end)>=0
++}
++type traceTable struct {sync.Mutex; flows map[traceKey]*traceWindow}
++func segment(p []byte,back bool)(traceSegment,bool){
++    var s traceSegment
++    if len(p)<40 || p[0]>>4!=4 || p[9]!=6 || binary.BigEndian.Uint16(p[6:])&0x3fff!=0 {return s,false}
 +    h:=int(p[0]&15)*4
-+    if h<20 || h+20>len(p) {return}
++    size:=int(binary.BigEndian.Uint16(p[2:]))
++    if h<20 || h+20>len(p) || size<h+20 {return s,false}
 +    t:=p[h:]
-+    remote,local,ip,dir:=2,0,16,"win-"
-+    if back {remote,local,ip,dir=0,2,12,"tun-"}
-+    a:=binary.BigEndian.Uint32(p[ip:])
-+    if a!=0xc633640a && ((a!=0x01010101 && a!=0x08080808) || binary.BigEndian.Uint16(t[remote:])!=443) {return}
-+    kind:=""
-+    switch {
-+    case t[13]&4!=0: kind="rst"
-+    case t[13]&2!=0: kind="syn"
-+    case t[13]&1!=0: kind="fin"
-+    case len(t)>int(t[12]>>4)*4: kind="data"
-+    default:return
++    n:=int(t[12]>>4)*4
++    if n<20 || h+n>size {return s,false}
++    k:=traceKey{binary.BigEndian.Uint32(p[12:]),binary.BigEndian.Uint32(p[16:]),binary.BigEndian.Uint16(t),binary.BigEndian.Uint16(t[2:])}
++    if back {k.src,k.dst=k.dst,k.src;k.local,k.remote=k.remote,k.local}
++    if k.dst!=0xc633640a && ((k.dst!=0x01010101 && k.dst!=0x08080808)||k.remote!=443) {return s,false}
++    return traceSegment{k,binary.BigEndian.Uint32(t[4:]),binary.BigEndian.Uint32(t[8:]),t[13],size-h-n},true
++}
++func (s traceSegment) mark(label string){fmt.Fprintln(os.Stderr,"PMT_FLOW",s.key.local,label)}
++func (table *traceTable) fromWindows(p []byte){
++    s,ok:=segment(p,false); if !ok{return}
++    table.Lock(); defer table.Unlock()
++    if s.flags&2!=0 {
++        if table.flows==nil || len(table.flows)>=64 {table.flows=make(map[traceKey]*traceWindow)}
++        table.flows[s.key]=new(traceWindow)
++        s.mark("win-syn")
 +    }
-+    fmt.Fprintln(os.Stderr,"PMT_FLOW",binary.BigEndian.Uint16(t[local:]),dir+kind)
++    w:=table.flows[s.key];if w==nil{return}
++    if s.flags&4!=0 {s.mark("win-rst"); return}
++    if s.flags&16!=0 && w.confirms(s.ack) {w.confirmed=true;s.mark("win-ack-first")}
++    if s.data>0{s.mark("win-data")}
++    if s.flags&1!=0{s.mark("win-fin")}
++}
++func (table *traceTable) submit(s traceSegment,send func()){
++    table.Lock();defer table.Unlock()
++    w:=table.flows[s.key]
++    if w==nil {send();return}
++    if s.data>0{s.mark("tun-data")}
++    send() // The buffer belongs to Wintun now. Only copied header fields remain.
++    if s.flags&2!=0{s.mark("tun-syn")}
++    if s.data>0 {
++        if !w.sent {
++            w.first=s.seq;w.end=s.seq+uint32(s.data);w.sent=true
++            s.mark("tun-submitted")
++        }else if s.seq==w.first&&!w.confirmed{s.mark("tun-repeat")}
++    }
++    if s.flags&4!=0{s.mark("tun-rst")}
++    if s.flags&1!=0{s.mark("tun-fin")}
 +}
 diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
 index 6051ba9..5911851 100644

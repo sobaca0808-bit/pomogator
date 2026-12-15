@@ -1,8 +1,8 @@
-name: ПОМОГАТОР VPN 0.4.6 — Windows x64
+name: ПОМОГАТОР VPN 0.4.7 — Windows x64
 
 on:
   push:
-    branches: [test/v0.4.6]
+    branches: [test/v0.4.7]
   pull_request:
     paths:
       - windows/vpn/**
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-test:
-    if: github.event_name != 'pull_request' || github.head_ref != 'test/v0.4.6' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.head_ref != 'test/v0.4.7' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -50,7 +50,7 @@ jobs:
         run: dotnet run --project windows/vpn/tests/ui/UiTests.csproj -c Release -- "$env:RUNNER_TEMP/pomogator-vpn-screenshots"
       - uses: actions/upload-artifact@v4
         with:
-          name: PomogatorVpn-0.4.6-screenshots
+          name: PomogatorVpn-0.4.7-screenshots
           path: ${{ runner.temp }}/pomogator-vpn-screenshots/
           if-no-files-found: error
       - name: Build Windows x64 package
@@ -62,7 +62,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP/WindowsProbe.exe" windows/vpn/dist
           $revision = (git rev-parse HEAD).Trim()
           $built = [DateTimeOffset]::UtcNow.ToString("o")
-          @{ version = "0.4.6"; commit = $revision; builtUtc = $built; xray = "26.11.9"; binaries = @(
+          @{ version = "0.4.7"; commit = $revision; builtUtc = $built; xray = "26.11.9"; binaries = @(
             Get-ChildItem windows/vpn/dist -File -Include *.exe,*.dll -Recurse | ForEach-Object {
               @{ name = $_.Name; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
             }
@@ -76,6 +76,6 @@ jobs:
           Write-Host "Windows x64 package $revision built $built"
       - uses: actions/upload-artifact@v4
         with:
-          name: PomogatorVpn-0.4.6-win-x64
+          name: PomogatorVpn-0.4.7-win-x64
           path: windows/vpn/dist/
           if-no-files-found: error
