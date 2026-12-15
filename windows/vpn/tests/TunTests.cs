@@ -15,7 +15,7 @@ using System.Text;
 using System.Text.Json;
 using Pomogator.Vpn;
 
-internal static class NativeTunTests
+internal static partial class NativeTunTests
 {
     internal static void CheckPrivilegeGuard()
     {
@@ -71,7 +71,7 @@ internal static class NativeTunTests
         using var tcpDnsDestination = new TcpListener(IPAddress.Loopback, 0);
         tcpDnsDestination.Start();
         var tcpDnsPort = ((IPEndPoint)tcpDnsDestination.LocalEndpoint).Port;
-        using var timeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        using var timeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         using var dohCertificate = CreateCertificate(DohFixture.Host);
         await using var doh = new DohFixture(dohCertificate);
         await doh.StartAsync(timeLimit.Token);
@@ -156,6 +156,51 @@ internal static class NativeTunTests
         var seenIndex = 0;
         Process? child = null;
         IDisposable Track(Process process) { child = process; return WindowsLifetime.Attach(process); }
+        if(trace && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")
+        {
+            var stock=Path.Combine(Path.GetTempPath(),"pmt-placeholder");
+            stock=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"stock-tun.exe");
+            var pair=TunConfig.CreateEngine(fixtureId,fixtureRoutes,filters.Take(2).ToArray(),
+                TunConfig.Link(linkPort,linkId),readiness,dnsTarget,control:control,peer:uplinkAddress);
+            var input=RandomNumberGenerator.GetBytes(32768);
+            var output=RandomNumberGenerator.GetBytes(32768);
+            foreach(var binary in new[]{stock,executable})
+            {
+                var diag=new TunEngineDiagnostic();
+                string variant=Path.GetFileName(binary);
+                Console.WriteLine("ABtest starting "+variant);
+                using(var engine=await Xray.StartAsync(binary,pair,readiness,timeLimit.Token,Track,
+                    WindowsLifetime.OwnsLoopback,inheritConsole:true,startupSeconds:24,tunEgress:egress,diagnosticLine:diag.Read))
+                {
+                    try {
+                        var state=await TunReadiness.Wait(()=>TunWindows.Observe(recovery,web),()=>engine.Running,
+                            TimeSpan.FromSeconds(10),TimeSpan.FromMilliseconds(150),timeLimit.Token);
+                        Require(state.Ready && TunWindows.Index(web)==state.Index,"ABtest route "+variant+" "+state.Failure);
+                        int port=0;
+                        var etl=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,variant+".etl");
+                        MonitorCommand("filter","list");
+                        MonitorCommand("filter","add","PmtAB","-i",webTarget,"-t","TCP","-p",httpPort.ToString());
+                        MonitorCommand("start","--capture","--pkt-size","80","--file-name",etl);
+                        try {
+                            var server=AnswerHttps(httpDestination,certificate,tlsHost,input,output,timeLimit.Token);
+                            using var http=TunWindows.Http(fixtureId,(_,c,_,errors)=>c?.GetCertHashString()==certificate.Thumbprint &&
+                                (errors&SslPolicyErrors.RemoteCertificateNameMismatch)==0,tlsHost,web,p=>port=p);
+                            using var reply=await http.PostAsync(endpoint,new ByteArrayContent(input),timeLimit.Token);
+                            reply.EnsureSuccessStatusCode();
+                            Require((await reply.Content.ReadAsByteArrayAsync(timeLimit.Token)).SequenceEqual(output),"ABtest payload");
+                            await server;
+                            Console.WriteLine($"PASS ABtest {variant} TLS POST 32768 each way {port} -> {web}:{httpPort}");
+                        } finally {
+                            MonitorCommand("stop");
+                            MonitorCommand("filter","remove","PmtAB");
+                            MonitorCommand("etl2txt",etl,"--out",etl+".txt");
+                            if(File.Exists(etl+".txt"))foreach(var line in File.ReadLines(etl+".txt").Where(l=>l.Contains(webTarget)||l.Contains("PktGroup")||l.Contains("DropReason")).Take(9))Console.WriteLine("MONITOR "+line);
+                        }
+                    } finally {engine.RequestGracefulStop(console.Signal);}
+                }
+                Require(await TunWindows.WaitClean(recovery,TimeSpan.FromSeconds(5)) && TunWindows.MatchesBaseline(snapshot,TunWindows.Capture(peer)),"ABtest cleanup");
+            }
+        }
 
         var scopeRejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try

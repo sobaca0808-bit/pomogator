@@ -58,6 +58,9 @@ try {
     if ((go env GOVERSION) -ne 'go1.27.3') { throw 'Build xray-tun.exe with Go 1.27.3.' }
     go mod download
     go mod verify
+    git worktree add --detach ../stock $commit
+    Push-Location ../stock
+    try { go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w" -o (Join-Path $env:RUNNER_TEMP "stock-tun.exe") ./main } finally { Pop-Location }
     $testNames = go test -mod=readonly -list '^TestPomogator' ./proxy/tun
     if (!($testNames -match '^TestPomogator')) { throw 'Patched TUN tests not found.' }
     go test -mod=readonly -v -count=1 -run '^TestPomogator' ./proxy/tun
