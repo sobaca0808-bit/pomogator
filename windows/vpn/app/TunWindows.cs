@@ -184,6 +184,21 @@ internal static class TunWindows
 
     internal static async Task<bool> Recover(TunRecovery record, Action<string>? diagnostic = null)
     {
+        string? failure = null;
+        if (await RecoverOnce(record, reason => failure = reason)) return true;
+        if (failure == "device-visible-to-pnp-only")
+        {
+            // IP Helper and Plug and Play can observe different removal phases.
+            // Re-read the identity and ownership checks, never force a visible device.
+            if (await WaitClean(record, TimeSpan.FromSeconds(3))) return true;
+            return await RecoverOnce(record, diagnostic);
+        }
+        if (failure != null) diagnostic?.Invoke(failure);
+        return false;
+    }
+
+    private static async Task<bool> RecoverOnce(TunRecovery record, Action<string>? diagnostic)
+    {
         if (Clean(record)) return true;
         string? alias;
         string? pnp;

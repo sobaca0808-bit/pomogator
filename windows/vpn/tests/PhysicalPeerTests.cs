@@ -24,8 +24,8 @@ internal static class PhysicalPeerTests
         if (!TunWindows.Vacant(recovery)) throw new InvalidOperationException("Physical egress fixture's Wintun range is occupied.");
         int ready;
         do { ready = Xray.FreePort(); } while (ready == target.Control.Port);
-        // The only route we add is a documentation /32. Block physical TCP to the chosen
-        // peer on 443 for other applications; leave the runner's DNS and CI services reachable.
+        // Only a documentation route is installed. The PPP image temporarily applies
+        // full protection inside the disposable VM, including outbound default deny.
         var fixture = JsonNode.Parse(TunConfig.CreateEngine(recovery.Id, routes, executable.EndsWith("ppp-policy-test.exe") ? new[] { "allexceptlan", "[::/0]:all", "misconfigtun" } : new[] { target.Peer + "/32:tcp/443" },
             target.Outbound, ready, marker.ToString(), control: target.Control, peer: target.Peer))!;
         // Neither background DNS nor any other packet entering Wintun belongs to this
