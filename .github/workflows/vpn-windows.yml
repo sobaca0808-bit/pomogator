@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PMT_PROBE = Join-Path $env:RUNNER_TEMP 'WindowsProbe.exe'
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$env:PMT_PROBE" windows/vpn/probe/WindowsProbe.cs
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$env:PMT_PROBE" "windows\vpn\probe\WindowsProbe.cs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:POMOGATOR_TEST_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray.exe'
           $env:POMOGATOR_TEST_TUN_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray-tun.exe'
