@@ -19,6 +19,22 @@ internal static class RasProxyScope
         internal Guid Correlation;
     }
 
+    [DllImport("wininet.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern bool InternetGetConnectedStateExW(out uint flags, System.Text.StringBuilder name, uint size, uint reserved);
+
+    [DllImport("rasapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern uint RasValidateEntryNameW(string? book,string entry);
+
+    internal static string Describe(string expected)
+    {
+        var name=new System.Text.StringBuilder(512);
+        bool known=InternetGetConnectedStateExW(out var flags,name,512,0) && name.Length>0;
+        var match=!known ? "нет имени" : name.ToString()==expected ? "точно" :
+            string.Equals(name.ToString(),expected,StringComparison.OrdinalIgnoreCase) ? "отличается регистр" : "отличается";
+        var check=RasValidateEntryNameW(null,expected);
+        return $"WinINet и RAS · имя {match}, флаги сети {flags}, проверка имени в стандартной книге {check}";
+    }
+
     internal static string? Active()
     {
         int size = Marshal.SizeOf<Connection>(), bytes = size;

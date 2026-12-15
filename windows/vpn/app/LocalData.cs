@@ -66,9 +66,17 @@ internal sealed class SystemProxy
             throw new VpnError("Обнаружен действующий прокси или PAC текущего пользователя. Чужие настройки сохранены.");
         log("WinINet · " + (connection == null ? "LAN" : "PPPoE / RAS") +
             (TunWindows.Administrator() ? " · повышенные права" : " · права пользователя"));
+        using var owner = System.Security.Principal.WindowsIdentity.GetCurrent();
+        bool SameScope()
+        {
+            using var user=System.Security.Principal.WindowsIdentity.GetCurrent();
+            return user.User!=null && user.User.Equals(owner.User) && RasProxyScope.Active()==connection;
+        }
         var settings = new WinInet(connection);
         void Snapshot(string stage)
         {
+            if(!SameScope()) throw new VpnError("Сменился пользователь или точное имя RAS.");
+            if(connection!=null) log(stage+" · SID и имя RAS совпадают с исходными · "+RasProxyScope.Describe(connection));
             var ras = settings.Read();
             var effective = WinInet.ReadEffective();
             var local = lan.Read();
@@ -93,11 +101,11 @@ internal sealed class SystemProxy
         else
         {
             bool bound = ProxyControl.ApplyPair(lan, settings, recovery, WinInet.Refresh, log,
-                () => RasProxyScope.Active() == connection);
+                SameScope);
             Snapshot("после WinINet W");
             if (!bound)
             {
-                if (RasProxyScope.Active() != connection || settings.Read() != recovery.Before ||
+                if (!SameScope() || settings.Read() != recovery.Before ||
                     lan.Read() != recovery.Lan!.Applied)
                     throw new VpnError("Изменились параметры PPPoE, резервная запись отменена.");
                 if (!WinInet.ReadEffective().InUse)
@@ -132,6 +140,36 @@ internal sealed class SystemProxy
 
     internal bool ScopeChanged => active != null &&
         !string.Equals(active.ActiveRas ?? active.Connection, RasProxyScope.Active(), StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task CheckIndependent(int port, int pid, Action<string> log, CancellationToken token)
+    {
+        if (!WindowsLifetime.OwnsLoopback(port,pid)) throw new VpnError("Вход Xray не подтверждён.");
+        var exe=Path.Combine(AppContext.BaseDirectory,"WindowsProbe.exe");
+        var start=new System.Diagnostics.ProcessStartInfo(exe) {
+            UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true
+        };
+        start.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var app=System.Diagnostics.Process.Start(start) ?? throw new VpnError("Не запущена внешняя проверка.");
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(18));
+        try
+        {
+            using var user=System.Security.Principal.WindowsIdentity.GetCurrent();
+            app.StandardInput.WriteLine(user.User?.Value);
+            app.StandardInput.Close();
+            await app.WaitForExitAsync(limit.Token);
+            var outcome=app.ExitCode switch {
+                0=>"HTTPS 200, получены данные через выбранный Windows адрес",
+                2=>"другой контекст пользователя",
+                3=>"Windows не выбрала наш прокси. Прямой запрос запрещён",
+                _=>"ответ HTTPS не подтверждён"
+            };
+            log("WindowsProbe · "+outcome);
+            if(app.ExitCode!=0 || !WindowsLifetime.OwnsLoopback(port,pid))
+                throw new VpnError("Внешняя проверка системного прокси не пройдена. "+outcome);
+        }
+        finally { if (!app.HasExited) app.Kill(); }
+    }
 
     internal static HttpClient Client(int port)
     {

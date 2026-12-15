@@ -32,6 +32,9 @@ jobs:
       - name: Test profiles, loopback VLESS and WinINet restoration
         shell: pwsh
         run: |
+          $env:PMT_PROBE = Join-Path $env:RUNNER_TEMP 'WindowsProbe.exe'
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$env:PMT_PROBE" windows/vpn/probe/WindowsProbe.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:POMOGATOR_TEST_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray.exe'
           $env:POMOGATOR_TEST_TUN_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray-tun.exe'
           $env:POMOGATOR_TEST_PPP = Join-Path $env:RUNNER_TEMP 'ppp-policy-test.exe'
@@ -56,6 +59,7 @@ jobs:
           dotnet publish windows/vpn/app/PomogatorVpn.csproj -c Release -r win-x64 --self-contained true -o windows/vpn/dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "$env:RUNNER_TEMP/pomogator-xray/*" windows/vpn/dist
+          Copy-Item "$env:RUNNER_TEMP/WindowsProbe.exe" windows/vpn/dist
           $revision = (git rev-parse HEAD).Trim()
           $built = [DateTimeOffset]::UtcNow.ToString("o")
           @{ version = "0.4.6"; commit = $revision; builtUtc = $built; xray = "26.11.9"; binaries = @(

@@ -313,7 +313,7 @@ public partial class MainWindow : Window
     {
         if (labRunning || busy || Connection.Active || Servers.SelectedItem is not Profile profile) return;
         if (TunEgress.UsesQuic(profile)) { ReportProblem("Эксперимент требует профиль TCP."); return; }
-        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
+        if (MessageBox.Show(this, "Диагностика займёт несколько минут. Будут по очереди проверены локальный прокси, настройки LAN и PPPoE (включая резервную запись в реестр текущего пользователя), затем TUN с запросом UAC. После отключения проверяется обычный HTTPS без прокси. Между проверками и до установки всех фильтров возможен прямой интернет. DNS клиентов ICS может прерваться. Закройте приложения с чувствительным трафиком. В конце программа отключится и предложит сохранить отчёт. Начать?",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var original = new[] { AutoMode, SystemMode, LocalMode, TunMode }.FirstOrDefault(m => m.IsChecked == true) ?? AutoMode;
         labRunning = true;
@@ -329,6 +329,18 @@ public partial class MainWindow : Window
                 if (closeRequested) return;
                 AddLog("Проверка · " + Status.Text + " · " + TrafficCheck.Text + " · " + SystemCheck.Text);
                 if (Connection.Active) await StopFromUi();
+                if (!closeRequested && !labCancelled && mode!=LocalMode && !proxy.HasRecovery &&
+                    !File.Exists(LocalData.TunRecovery) && !SystemProxy.AnyInUse() && !TunWindows.OtherVpn())
+                {
+                    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(14));
+                    using var normal=new HttpClient(new HttpClientHandler { UseProxy=false, AllowAutoRedirect=false, UseCookies=false });
+                    try
+                    {
+                        var elapsed=await InternetHealth.ProbeAsync(normal,deadline.Token);
+                        AddLog($"После {mode.Content} · обычный HTTPS без прокси " + (elapsed.HasValue?"подтверждён":"не подтверждён"));
+                    }
+                    catch (Exception) { AddLog("После отключения обычный HTTPS не подтверждён."); }
+                }
                 if (closeRequested) return;
                 if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery))
                 { AddLog("Проверка прервана: требуется восстановление."); break; }
@@ -571,6 +583,7 @@ public partial class MainWindow : Window
                 source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged) throw new VpnError("PPPoE изменилось во время применения прокси.");
                 Detail.Text = "Проверяем HTTPS через системный прокси Windows…";
+                await SystemProxy.CheckIndependent(checkPort,core.ProcessId,AddLog,source.Token);
                 await SystemProxy.VerifyAsync(checkPort, source.Token);
                 source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged || proxy.ReleaseIfChanged())

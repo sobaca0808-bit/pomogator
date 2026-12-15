@@ -149,6 +149,30 @@ Test("Import EasyGo-style TCP REALITY with a full or simplified profile", () => 
     var json = EasyGo(@"server.example", 443, Id, RealityKey);
     var simple = Profiles.ParseList(json).Single();
     var full = Profiles.ParseList(json, keepRouting: true).Single();
+    if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("PMT_PROBE") is { } helper)
+    {
+        await TestAsync("External Windows HTTPS application, wrong endpoint refusal and exact LAN restoration",async () => {
+            File.Copy(helper,Path.Combine(AppContext.BaseDirectory,"WindowsProbe.exe"),true);
+            using var guard = LocalData.Lock();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            int port = Xray.FreePort();
+            var cfg=JsonSerializer.Serialize(new {
+                inbounds = new[]{new {listen="127.0.0.1",protocol="http",port}},
+                outbounds = new[]{new {protocol="freedom",settings=new{redirect="8.8.8.8:443"}}}
+            });
+            using var node=await Xray.StartAsync(executable,cfg,port,limit.Token,WindowsLifetime.Attach,WindowsLifetime.OwnsLoopback);
+            var prior=new WinInet().Read();
+            var sys=new SystemProxy();
+            try {
+                sys.Enable(port,Console.WriteLine);
+                await SystemProxy.CheckIndependent(port,node.ProcessId,Console.WriteLine,limit.Token);
+            }
+            finally { if(sys.Active) sys.Restore(); }
+            Assert(new WinInet().Read()==prior && !sys.HasRecovery);
+            var denied=await Fails(()=>SystemProxy.CheckIndependent(port,node.ProcessId,Console.WriteLine,limit.Token));
+            Assert(denied.Message.Contains("Прямой запрос запрещён"));
+        });
+    }
     foreach (var profile in new[] { simple, full })
     {
         Assert(profile.Id == Guid.Parse(Id) && profile.Host == "server.example" && profile.Port == 443);
