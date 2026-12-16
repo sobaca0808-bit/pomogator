@@ -1,42 +1,130 @@
-name: Independent AckCheck Control
+name: AckCheck Control 264f1c7 crash verification only
 on:
   push:
-    branches: [test/ack-control-independent]
+    branches: [test/ack-control-guard-264f1c7]
 permissions:
+  actions: read
   contents: read
 jobs:
-  verify:
+  guard:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - shell: pwsh
-        run: |
-          dotnet publish ack -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o binout
-          if ($LASTEXITCODE){throw 'build'}
-          New-Item -ItemType Directory dist
-          Copy-Item binout/AckCheckControl.exe dist/
-          $bad=0
-          foreach ($case in 'fail','cancel','ok') {
-            $p=Start-Process -FilePath "$pwd/dist/AckCheckControl.exe" -ArgumentList "--ci $case" -WorkingDirectory $pwd -Wait -PassThru
-            Get-Content "dist/$case.txt"
-            if ($p.ExitCode -ne 0){$bad++}
-          }
-          if ($bad){throw 'verification'}
-          Get-FileHash dist/AckCheckControl.exe
-          Set-Content dist/commit.txt $env:GITHUB_SHA
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: AckCheck-Control-win-x64
-          path: |
-            dist/AckCheckControl.exe
-            dist/commit.txt
-            dist/ok.txt
-            dist/cancel.txt
-            dist/fail.txt
-          retention-days: 14
+          path: dist
+          run-id: 49830129336
+          github-token: ${{ github.token }}
+      - name: Monitor both owned ETW sessions and filter after forced parent exit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path ./dist/AckCheckControl.exe).Path
+          if ((Get-Content dist/commit.txt -Raw).Trim() -ne '264f1c70d7b00f98d53e1ea3d848dddfd6003165'){throw 'wrong commit'}
+          $hash=(Get-FileHash $exe).Hash
+          Write-Output "TEST SHA256 $hash"
+          if ($hash -ne '3267859d44f04cd139acfd21aff4fa82f34ed7a32eac4fa897d90d318805fc65'){throw 'EXE mismatch'}
+          # External observer. Query only; no ETW control, no changes to any capture.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class Observer {
+           [DllImport("advapi32.dll",CharSet=CharSet.Unicode)]
+           static extern uint QueryAllTracesW([In,Out] IntPtr[] a, uint count, out uint used);
+           public static string[] Paths(){
+             var buf=new IntPtr[128];
+             try{
+               for(int i=0;i<buf.Length;i++){
+                 var p=buf[i]=Marshal.AllocHGlobal(8320);
+                 Marshal.WriteInt32(p,0,8320); Marshal.WriteInt32(p,112,4224); Marshal.WriteInt32(p,116,128);
+                 Marshal.WriteInt16(p,4224,0); Marshal.WriteInt16(p,128,0);
+               }
+               uint n;
+               if(QueryAllTracesW(buf,128,out n)!=0||n>128)throw new Exception("ETW enumeration");
+               var paths=new List<string>();
+               for(int i=0;i<n;i++){
+                 int offset=Marshal.ReadInt32(buf[i],112);
+                 if(offset>=120 && offset<8318)paths.Add(Marshal.PtrToStringUni(buf[i]+offset,Math.Min(2048,(8320-offset)/2)).Split('\0')[0]);
+               }
+               return paths.ToArray();
+             }finally{foreach(var p in buf) if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
+           }
+          }
+          '@
+          function Read-FilterList {
+            $list=(pktmon filter list | Out-String).Trim()
+            if($LASTEXITCODE -ne 0 -or !$list){throw 'cannot verify filters'}
+            return $list
+          }
+          $initial=Read-FilterList
+          if($initial -match '[0-9]' -or ((pktmon status|Out-String) -match '[0-9]')){throw 'busy'}
+          $root=Join-Path $env:LOCALAPPDATA 'AckCheckControl\Traces'
+          if(Test-Path $root){throw 'requires fresh runner'}
+          $null=[Observer]::Paths()
+          $watch=[Diagnostics.Stopwatch]::StartNew()
+          $main=Start-Process -FilePath $exe -ArgumentList '--ci ok' -WorkingDirectory $pwd -PassThru
+          do{
+            Start-Sleep -Milliseconds 30
+            if ($main.HasExited -or $watch.Elapsed.TotalSeconds -gt 20){throw 'no session directory'}
+            if(Test-Path $root){$folder=Get-ChildItem $root -Directory|Select-Object -First 1}
+          }until($folder)
+          $id=$folder.Name
+          if($id -notmatch '^[a-f0-9]{32}$'){throw 'unexpected identity'}
+          $p=Join-Path $folder.FullName 'p.etl'
+          $n=Join-Path $folder.FullName 'n.etl'
+          $tag="AC"+$id.Substring(0,10)
+          $report=Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) ("ACK-Control-"+$id.Substring(0,8)+".txt")
+          if(Test-Path $report){throw 'old report'}
+          $owner=Join-Path $folder.FullName 'owner.txt'
+          while(!(Test-Path $owner)){
+            if($main.HasExited -or $watch.Elapsed.TotalSeconds -gt 25){throw 'no filter'}
+            Start-Sleep -Milliseconds 15
+          }
+          $child=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($main.Id) AND Name='AckCheckControl.exe'" | Where-Object { $_.CommandLine.Contains("--guard $id ") }
+          if(!$child){throw 'no specific guard found'}
+          $guard=Get-Process -Id $child.ProcessId
+          if($guard.Path -ne $exe){throw 'wrong guard'}
+          if(!(Read-FilterList).Contains($tag)){throw 'own filter missing'}
+          $both=0
+          do{
+            $active=[Observer]::Paths()
+            if($active -contains $p -and $active -contains $n){$both++}else{$both=0}
+            if($main.HasExited -or $guard.HasExited -or $watch.Elapsed.TotalSeconds -gt 30){throw 'no overlap'}
+            if($both -lt 6){Start-Sleep -Milliseconds 58}
+          }until($both -ge 6)
+          # Only this process, never the child tree.
+          $main.Kill()
+          if(!$main.WaitForExit(3000)){throw 'parent alive'}
+          $exit=$main.ExitTime.ToUniversalTime()
+          $elapsed=[Diagnostics.Stopwatch]::StartNew()
+          $delay=([DateTime]::UtcNow-$exit).TotalMilliseconds
+          Write-Output "TEST crash UTC $($exit.ToString('O')) both=6 PID=$($main.Id) watchdog=$($guard.Id) guardAlive=$(!$guard.HasExited)"
+          $fp=$fn=$ff=$lastN=$lastP=$lastF=$null
+          $baseF=0
+          while($elapsed.Elapsed.TotalSeconds -lt 60){
+            $snapshot=[Observer]::Paths()
+            $at=[int]($elapsed.Elapsed.TotalMilliseconds+$delay)
+            if($snapshot -contains $p){$lastP=$at;$fp=$null}elseif($null -eq $fp){$fp=$at}
+            if($snapshot -contains $n){$lastN=$at;$fn=$null}elseif($null -eq $fn){$fn=$at}
+            if($null -ne $fp -and $null -ne $fn){
+              $filters=Read-FilterList
+              $when=[int]($elapsed.Elapsed.TotalMilliseconds+$delay)
+              if($filters -eq $initial){if($null -eq $ff){$ff=$when}}else{$lastF=$when}
+              if($guard.HasExited -and (Test-Path $report)){break}
+            }
+            Start-Sleep -Milliseconds 30
+          }
+          Start-Sleep -Milliseconds 500
+          $remaining=[Observer]::Paths()
+          $restored=(Read-FilterList) -eq $initial
+          Write-Output "TEST milliseconds after exit NDIS-last=$lastN NDIS-absent=$fn PktMon-last=$lastP PktMon-absent=$fp filter-last=$lastF filter-restored=$ff"
+          Write-Output "TEST final PktMon=$($remaining -contains $p) NDIS=$($remaining -contains $n) filtersRestored=$restored guardExited=$($guard.HasExited) normalReport=$(Test-Path dist/ok.txt)"
+          if(!(Test-Path $report)){throw 'missing watchdog report'}
+          $s=(Get-Content $report -Raw).Trim()
+          Write-Output "TEST $s"
+          if($guard.HasExited){Write-Output "TEST guardExitMs=$([int]($guard.ExitTime.ToUniversalTime()-$exit).TotalMilliseconds)"}
+          if($s -notmatch 'PktMon True, NDISCAP True, фильтр снят True' -or ($remaining -contains $p) -or ($remaining -contains $n) -or !$restored -or !$guard.HasExited -or (Test-Path dist/ok.txt) -or $null -eq $lastP -or $null -eq $lastN -or $null -eq $ff){throw 'shutdown not confirmed'}
+          Write-Output 'TEST PASS'
+          
