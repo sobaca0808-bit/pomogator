@@ -10,7 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Pomogator.Vpn;
 
-// Packaging-only host. The PacketWatch implementation is linked directly from 4af6016.
+// Standalone observer. No VPN binaries linked.
 namespace Pomogator.Vpn;
 internal static class TunConfig
 {
@@ -19,13 +19,18 @@ internal static class TunConfig
 }
 internal static class Program
 {
-    const string Title="Контроль ACK · 4af6016";
+    const string Title="Контроль ACK · Direct 2";
     const string Target="1.1.1.1";
     static readonly StringBuilder Log=new();
     static bool Ask(string text)=>MessageBox.Show(text,Title,MessageBoxButtons.OKCancel,MessageBoxIcon.Information,
         MessageBoxDefaultButton.Button2)==DialogResult.OK;
-    static bool Seen(string trace)=>trace.Contains("ответ с данными True") &&
-        trace.Contains("ACK наблюдаемого ответа True") && trace.Contains("из Windows SEQ=");
+    static string status="Контроль не начался. Проверьте состояние PktMon.";
+    internal static string Outcome(bool https,bool complete,bool response,bool ack) =>
+        !https?"Прямой HTTPS не прошёл проверку HTTP 200 с телом.":
+        !complete?"HTTPS прошёл. Запись недоступна или ограничена.":
+        !response?"HTTPS прошёл. Ответ с данными в захвате не найден. ACK оценить нельзя.":
+        !ack?"HTTPS прошёл. Ответ виден, подтверждающий ACK не найден.":
+        "HTTPS прошёл. Ответ и подтверждающий ACK видны.";
     static bool Start(PacketWatch watch)
     {
         string msg=watch.Start();
@@ -64,7 +69,9 @@ internal static class Program
         string trace=watch.Finish(port);
         Log.AppendLine("До TUN · без прокси · TLS + HTTP 200 и тело "+https).AppendLine(trace);
         TunConfig.Address=TunConfig.Tunnel;
-        return https && Seen(trace);
+        status=Outcome(https,watch.Complete,watch.ResponseSeen,watch.AckSeen);
+        Log.AppendLine(status);
+        return https && watch.Complete && watch.ResponseSeen && watch.AckSeen;
     }
     static int[] Ports()=>IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections()
         .Where(c=>c.LocalEndPoint.Address.ToString()==TunConfig.Tunnel &&
@@ -117,15 +124,16 @@ internal static class Program
     static int Main(string[] args)
     {
         bool ci=args.SequenceEqual(new[]{"--check"}) && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true";
-        if(!ci && !Ask("Откройте клиент обычным пользователем, выберите TUN, пока не подключайтесь. Закройте программы с чувствительным трафиком.\n\nРазрешить прямой контрольный HTTPS до cloudflare-dns.com без прокси до включения TUN? PktMon временно запишет первые 54 байта пакетов к 1.1.1.1:443. Не запускайте другие записи PktMon."))return 1;
-        Log.AppendLine("ACK · проверка 4af6016 · "+DateTimeOffset.Now.ToString("o"));
+        if(ci)Fixtures.Run();
+        if(!ci && !Ask("Оставьте VPN отключённым. Контроль прямого HTTPS. Закройте программы с чувствительным трафиком.\n\nРазрешить прямой контрольный HTTPS до cloudflare-dns.com без прокси до включения TUN? PktMon временно запишет первые 96 байта пакетов к 1.1.1.1:443. Не запускайте другие записи PktMon."))return 1;
+        Log.AppendLine("ACK · проверка Direct 2 · "+DateTimeOffset.Now.ToString("o"));
         try
         {
             var ok=Baseline();
             Log.AppendLine("ACK_CONTROL="+ok);
             if(ci)return ok?0:1;
-            if(!ok)MessageBox.Show("Контроль HTTPS и ACK не подтверждён. Не запускайте TUN. Сохраните отчёт.",Title);
-            else if(Ask("До TUN подтверждены HTTPS с телом и ACK. Начать отдельную запись TUN на срок до 90 секунд? После ОК переключитесь в клиент и нажмите «Подключить» один раз. Не запускайте три режима."))Observe();
+            if(!ok)MessageBox.Show(status+" Не запускайте TUN.",Title);
+            else if(Ask("Контроль пройден. Для завершения без TUN нажмите «Отмена». Начать отдельную запись TUN на срок до 90 секунд? После ОК переключитесь в клиент и нажмите «Подключить» один раз. Не запускайте три режима."))Observe();
         }
         catch(Exception ex){Log.AppendLine("Остановка · "+ex.GetType().Name);return 1;}
         finally
@@ -134,7 +142,7 @@ internal static class Program
             else
             {
                 string output=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"ACK-"+Guid.NewGuid().ToString("N")[..8]+".txt");
-                try{File.WriteAllText(output,Log.ToString(),Encoding.UTF8);MessageBox.Show("Отчёт на рабочем столе — "+Path.GetFileName(output)+"\nДождитесь результата клиента, отключитесь и сохраните его диагностику отдельно.",Title);}
+                try{File.WriteAllText(output,Log.ToString(),Encoding.UTF8);MessageBox.Show("Отчёт на рабочем столе — "+Path.GetFileName(output)+"\nСохраните этот файл для сверки.",Title);}
                 catch{MessageBox.Show(Log.ToString(),Title);}
             }
         }

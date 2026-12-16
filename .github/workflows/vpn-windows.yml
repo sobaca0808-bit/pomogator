@@ -1,76 +1,38 @@
-name: Package 0.4.8 PktMon · 4af6016
+name: AckCheck Direct 2 only
 on:
   push:
-    branches: [pack/v0.4.8-4af6016]
+    branches: [test/ackcheck-direct-048]
 permissions:
   contents: read
-env:
-  SOURCE_SHA: 4af6016af241c89ae12ca1e2a29bc5e6d3aad202
 jobs:
-  package:
+  verify:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
-          path: kit
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          path: source
-          ref: 4af6016af241c89ae12ca1e2a29bc5e6d3aad202
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Publish pinned client and build external ACK control
+      - name: Build standalone observer only
+        run: dotnet publish field-kit/AckCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o binout
+      - name: Parse fixtures and verify three fresh direct HTTPS captures
         shell: pwsh
         run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          if((git -C source rev-parse HEAD).Trim() -ne $env:SOURCE_SHA){throw 'Wrong revision'}
-          dotnet publish source/windows/vpn/app/PomogatorVpn.csproj -c Release -r win-x64 --self-contained true -o dist
-          dotnet publish kit/field-kit/AckCheck.csproj -c Release -r win-x64 --self-contained true -o helper
-          Copy-Item helper/AckCheck.* dist/
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$pwd\dist\WindowsProbe.exe" "source\windows\vpn\probe\WindowsProbe.cs"
-          $p=Start-Process -FilePath "$pwd/dist/AckCheck.exe" -ArgumentList '--check' -WorkingDirectory $pwd -Wait -PassThru
-          Get-Content ack-ci.txt
-          if($p.ExitCode -ne 0){throw 'No HTTPS+ACK on CI'}
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.3'
-          cache-dependency-path: source/windows/vpn/scripts/Build-TunXray.ps1
-      - name: Verify Xray and Wintun and run native controls
-        shell: pwsh
-        working-directory: source
-        run: |
-          ./windows/vpn/scripts/Get-Xray.ps1 -Destination "$env:RUNNER_TEMP/pomogator-xray"
-          $env:POMOGATOR_TEST_TUN_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray-tun.exe'
-          Copy-Item "$env:RUNNER_TEMP/pomogator-xray/wintun.dll" "$env:RUNNER_TEMP/wintun.dll"
-          $env:POMOGATOR_TEST_TUN = '1'
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath ../verification.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code HEAD -- windows/vpn
-      - name: Package one diagnostic kit
-        shell: pwsh
-        run: |
-          Copy-Item "$env:RUNNER_TEMP/pomogator-xray/*" dist/
-          Copy-Item kit/field-kit/START-RU.txt dist/
-          Copy-Item source/windows/vpn/TEST-RU.txt dist/TEST-RU.txt
-          New-Item dist/observer-source -ItemType Directory
-          Copy-Item kit/field-kit/Program.cs,kit/field-kit/AckCheck.csproj,kit/field-kit/AckCheck.manifest,source/windows/vpn/app/PacketWatch.cs dist/observer-source/
-          @("SOURCE $env:SOURCE_SHA","PACKAGING $env:GITHUB_SHA","https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID","Windows CI only. No owner PC, PPPoE, ICS or Kaspersky validation.") | Set-Content dist/TEST-RESULTS.txt -Encoding utf8
-          Get-Content ack-ci.txt,verification.txt | Add-Content dist/TEST-RESULTS.txt -Encoding utf8
-          @{ version="0.4.8"; commit=$env:SOURCE_SHA; packaging=$env:GITHUB_SHA; builtUtc=[DateTimeOffset]::UtcNow.ToString("o"); xray="26.11.9"; binaries=@(
-            Get-ChildItem dist -File -Include *.exe,*.dll -Recurse | ForEach-Object {
-              @{ name=$_.Name; sha256=(Get-FileHash $_.FullName).Hash }
-            }
-          ) } | ConvertTo-Json -Depth 4 | Set-Content dist/build-info.json -Encoding utf8
-          Set-Location dist
-          Get-ChildItem -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($PWD.Path,$_.FullName))" } | Set-Content ../SHA256SUMS.txt -Encoding utf8
-          Move-Item ../SHA256SUMS.txt .
+          New-Item -ItemType Directory dist
+          Copy-Item binout/AckCheck.exe dist/
+          foreach ($n in 1..3) {
+            if(Test-Path ack-ci.txt){Remove-Item ack-ci.txt}
+            $p=Start-Process -FilePath "$pwd/dist/AckCheck.exe" -ArgumentList '--check' -WorkingDirectory $pwd -Wait -PassThru
+            Get-Content ack-ci.txt
+            if ($p.ExitCode -ne 0 -or !(Select-String -Quiet -SimpleMatch 'ACK_CONTROL=True' ack-ci.txt)){throw "No verified ACK"}
+            Copy-Item ack-ci.txt "dist/CI-$n.txt"
+          }
+          Get-FileHash dist/AckCheck.exe
+          Set-Content dist/commit.txt $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         with:
-          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
+          name: AckCheck-Direct2-win-x64
           path: dist/
-          if-no-files-found: error
+          retention-days: 14

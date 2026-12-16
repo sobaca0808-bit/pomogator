@@ -6,9 +6,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>AckCheck.manifest</ApplicationManifest>
-    <Version>0.4.8</Version>
+    <Version>0.4.8.2</Version>
   </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../../source/windows/vpn/app/PacketWatch.cs" Link="PacketWatch.cs" />
-  </ItemGroup>
 </Project>
