@@ -16,6 +16,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
         "PMT-"+Guid.NewGuid().ToString("N")+".etl");
     bool installed, running;
     Dictionary<uint,string> components=new();
+    readonly HashSet<uint> adapterIds=new();
     string baseline="";
     readonly Stopwatch age=new();
     internal bool Expired=>running && age.Elapsed.TotalSeconds>15;
@@ -37,7 +38,16 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     {
         try
         {
-            try { components=PacketComponents.Read(Run("list","--json")); } catch { components.Clear(); }
+            try
+            {
+                var layout=Run("list","--json");
+                // Keep bindings for the Wintun adapter even if no packet event matches.
+                var nic=System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                    .FirstOrDefault(n=>n.Name.StartsWith("PmtVpn-",StringComparison.Ordinal) &&
+                        n.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()==TunConfig.Address));
+                components=PacketComponents.Read(layout,nic?.GetIPProperties().GetIPv4Properties()?.Index,adapterIds);
+            }
+            catch { components.Clear(); adapterIds.Clear(); }
             baseline=ListFilters();
             var state=Run("status");
             if(baseline.Length==0 || baseline.Any(char.IsDigit) || baseline.Length>180 ||
@@ -83,7 +93,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
         try
         {
             using var reader=new EventLogReader(new EventLogQuery(path,PathType.FilePath));
-            var evidence=new TcpEvidence(components);
+            var evidence=new TcpEvidence(components,adapterIds);
             int records=0,decoded=0;
             for(int i=0;i<20000;i++)
             {
@@ -116,7 +126,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
 internal static class PacketComponents
 {
     // Do not export the full inventory, binding properties, interface GUIDs or MAC addresses.
-    internal static Dictionary<uint,string> Read(string json)
+    internal static Dictionary<uint,string> Read(string json,int? ifIndex=null,HashSet<uint>? bindings=null)
     {
         using var doc=JsonDocument.Parse(json);
         var map=new Dictionary<uint,string>();
@@ -127,6 +137,12 @@ internal static class PacketComponents
             if(value.TryGetProperty("Id",out var key) && key.ValueKind==JsonValueKind.Number &&
                 key.TryGetUInt32(out uint id) && value.TryGetProperty("Name",out var n))
             {
+                if(ifIndex>0 && value.TryGetProperty("Properties",out var props) && props.ValueKind==JsonValueKind.Array)
+                    foreach(var prop in props.EnumerateArray())
+                        if(prop.TryGetProperty("Name",out var keyName) &&
+                            keyName.GetString() is "ifIndex" or "Miniport ifIndex" &&
+                            prop.TryGetProperty("Value",out var val) && int.TryParse(val.ToString(),out var idx) && idx==ifIndex)
+                            bindings?.Add(id);
                 string Clean(string field)
                 {
                     if(!value.TryGetProperty(field,out var v) || v.ValueKind!=JsonValueKind.String)return "";
@@ -153,7 +169,12 @@ internal sealed class TcpEvidence
         uint Ack,byte Flags,int Length,uint Reason,uint Location);
     readonly List<Sample> samples=new();
     readonly Dictionary<uint,string> names;
-    internal TcpEvidence(Dictionary<uint,string>? names=null)=>this.names=names??new();
+    readonly HashSet<uint> bindings;
+    internal TcpEvidence(Dictionary<uint,string>? names=null,HashSet<uint>? bindings=null)
+    {
+        this.names=names??new();
+        this.bindings=bindings??new();
+    }
     internal void Accept(ReadOnlySpan<byte> b,string remote,int remotePort,int localPort,uint component,uint reason,uint location,
         DateTime? timestamp=null,ulong group=0,uint edge=0)
     {
@@ -187,13 +208,14 @@ internal sealed class TcpEvidence
         string side(Sample s)=>s.Back?"к Windows":"из Windows";
         var lines=new List<string>{
             $"PktMon · порт {port} · ETL {records} · заголовков {decoded} · совпадений {ordered.Length} · предел {limit}",
-            $"SYN {ordered.Any(x=>(x.Flags&2)!=0)} · ответ с данными {first>=0} · ACK наблюдаемого ответа {ack>=0} · RST {(reset<0?"не виден":side(ordered[reset]))} · Drop {(drop<0?"не виден":"reason="+ordered[drop].Reason)}"
+            $"SYN {ordered.Any(x=>(x.Flags&2)!=0)} · ответ с данными {first>=0} · ACK наблюдаемого ответа {ack>=0} · RST {(reset<0?"не виден":side(ordered[reset]))} · Drop потока {(drop<0?"не виден":"reason="+ordered[drop].Reason)}"
         };
         if(first>=0)lines.Add($"Первый видимый ответ SEQ [{segment.Seq},{end}) LEN={segment.Length}. Повторы с тем же диапазоном возможны.");
         else lines.Add("Нет сопоставленного ответа. ACK данных оценить нельзя.");
-        var ids=ordered.Where(x=>Same(x)||Alert(x)).Select(x=>x.Component)
-            .Concat(ack>=0?new[]{ordered[ack].Component}:Array.Empty<uint>()).Distinct().ToArray();
-        foreach(var id in ids.Take(8))lines.Add($"C{id}={names.GetValueOrDefault(id,"имя недоступно")}");
+        var ids=ordered.Where(Same).Select(x=>x.Component)
+            .Concat(ack>=0?new[]{ordered[ack].Component}:Array.Empty<uint>())
+            .Concat(ordered.Where(Alert).Select(x=>x.Component)).Concat(bindings).Distinct().ToArray();
+        foreach(var id in ids.Take(8))lines.Add($"C{id}{(bindings.Contains(id)?" (IF Wintun)":"")}={names.GetValueOrDefault(id,"имя недоступно")}");
         var indexes=Enumerable.Range(0,ordered.Length).Where(i=>Same(ordered[i])||Alert(ordered[i])||i==ack).ToArray();
         var keep=new[]{first,ack,reset,drop}.Where(i=>i>=0).Concat(indexes).Distinct().Take(15).OrderBy(i=>i);
         var events=new List<string>();
@@ -201,7 +223,8 @@ internal sealed class TcpEvidence
         {
             var s=ordered[i];
             string a=(s.Flags&16)!=0?s.Ack.ToString():"-";
-            events.Add($"{s.Time:HH:mm:ss.fffffff}Z C{s.Component}/{s.Edge} G{s.Group} {side(s)} SEQ={s.Seq} LEN={s.Length} ACK={a} RST={(s.Flags&4)!=0} reason={s.Reason} location={s.Location}");
+            var role=Same(s)?"DATA":i==ack?"ACK":"FLOW";
+            events.Add($"{role} {s.Time:yyyy-MM-dd HH:mm:ss.fffffff}Z C{s.Component}/{s.Edge} G{s.Group} {side(s)} SEQ={s.Seq} LEN={s.Length} ACK={a} RST={(s.Flags&4)!=0} reason={s.Reason} location={s.Location}");
         }
         // Keep space for the pipe envelope and preserve the first ACK, reset and drop.
         var result=string.Join("\n",lines.Concat(events));
