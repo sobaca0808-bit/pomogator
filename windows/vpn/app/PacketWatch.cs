@@ -15,6 +15,9 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     readonly string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PMT-"+Guid.NewGuid().ToString("N")+".etl");
     bool installed, running;
+#if PACKET_TESTS
+    internal bool SmallLogControl { get; init; }
+#endif
     Dictionary<uint,string> components=new();
     readonly HashSet<uint> adapterIds=new();
     string baseline="";
@@ -62,7 +65,11 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
             if(!listing.Contains(tag) || listing.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')!=1)
                 return "PktMon · изменён список фильтров, запуск отменён";
             own=listing;
-            Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size","256");
+            string size="256";
+#if PACKET_TESTS
+            if(SmallLogControl)size="8";
+#endif
+            Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size",size);
             running=true;
             age.Start();
             Thread.Sleep(350);

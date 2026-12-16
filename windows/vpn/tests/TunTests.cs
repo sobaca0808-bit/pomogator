@@ -163,6 +163,7 @@ internal static partial class NativeTunTests
                 TunConfig.Link(linkPort,linkId),readiness,dnsTarget,control:control,peer:uplinkAddress);
             var input=RandomNumberGenerator.GetBytes(32768);
             var output=RandomNumberGenerator.GetBytes(32768);
+            int trial=0;
             foreach(var binary in new[]{stock,executable,executable,stock})
             {
                 var diag=new TunEngineDiagnostic();
@@ -175,24 +176,28 @@ internal static partial class NativeTunTests
                         var state=await TunReadiness.Wait(()=>TunWindows.Observe(recovery,web),()=>engine.Running,
                             TimeSpan.FromSeconds(10),TimeSpan.FromMilliseconds(150),timeLimit.Token);
                         Require(state.Ready && TunWindows.Index(web)==state.Index,"ABtest route "+variant+" "+state.Failure);
-                        int port=0;
-                        using var watch=new PacketWatch(webTarget,httpPort);
-                        Console.WriteLine("MONITOR "+watch.Start());
-                        try {
-                            var server=AnswerHttps(httpDestination,certificate,tlsHost,input,output,timeLimit.Token);
-                            using var http=TunWindows.Http(fixtureId,(_,c,_,errors)=>c?.GetCertHashString()==certificate.Thumbprint &&
-                                (errors&SslPolicyErrors.RemoteCertificateNameMismatch)==0,tlsHost,web,p=>port=p);
-                            using var reply=await http.PostAsync(endpoint,new ByteArrayContent(input),timeLimit.Token);
-                            reply.EnsureSuccessStatusCode();
-                            Require((await reply.Content.ReadAsByteArrayAsync(timeLimit.Token)).SequenceEqual(output),"ABtest payload");
-                            await server;
-                            Console.WriteLine($"PASS ABtest {variant} TLS POST 32768 each way {port} -> {web}:{httpPort}");
-                        } finally {
-                            var packetReport=watch.Finish(port);
-                            Console.WriteLine("MONITOR "+variant+" "+packetReport);
-                            Require(packetReport.Contains("ответа True") && packetReport.Contains("SEQ [") &&
-                                packetReport.Contains("из Windows SEQ=") && !packetReport.Contains("имя недоступно"),
-                                "Incomplete PktMon coverage on "+variant);
+                        // Same active adapter, TLS server, body and engine. Alternate order within the four pairs.
+                        foreach(bool small in (++trial%2==1 ? new[]{true,false} : new[]{false,true}))
+                        {
+                            int port=0;
+                            using var watch=new PacketWatch(webTarget,httpPort){SmallLogControl=small};
+                            Console.WriteLine("MONITOR "+watch.Start());
+                            try {
+                                var server=AnswerHttps(httpDestination,certificate,tlsHost,input,output,timeLimit.Token);
+                                using var http=TunWindows.Http(fixtureId,(_,c,_,errors)=>c?.GetCertHashString()==certificate.Thumbprint &&
+                                    (errors&SslPolicyErrors.RemoteCertificateNameMismatch)==0,tlsHost,web,p=>port=p);
+                                using var reply=await http.PostAsync(endpoint,new ByteArrayContent(input),timeLimit.Token);
+                                reply.EnsureSuccessStatusCode();
+                                Require((await reply.Content.ReadAsByteArrayAsync(timeLimit.Token)).SequenceEqual(output),"ABtest payload");
+                                await server;
+                                Console.WriteLine($"PASS ABtest {variant} TLS POST 32768 each way {port} -> {web}:{httpPort}");
+                            } finally {
+                                var packetReport=watch.Finish(port);
+                                Console.WriteLine($"MONITOR {variant} MiB={(small?8:256)} "+packetReport);
+                                if(!small)Require(packetReport.Contains("ответа True") && packetReport.Contains("SEQ [") &&
+                                    packetReport.Contains("из Windows SEQ=") && !packetReport.Contains("имя недоступно"),
+                                    "Incomplete PktMon coverage on "+variant);
+                            }
                         }
                     } finally {engine.RequestGracefulStop(console.Signal);}
                 }
