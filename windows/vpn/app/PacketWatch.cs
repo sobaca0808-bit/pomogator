@@ -48,6 +48,9 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
                 components=PacketComponents.Read(layout,nic?.GetIPProperties().GetIPv4Properties()?.Index,adapterIds);
             }
             catch { components.Clear(); adapterIds.Clear(); }
+            // Small circular ETL files lost whole portions of short successful TCP traces in CI.
+            if(new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace<512L*1024*1024)
+                return "PktMon · недостаточно свободного места для временной записи";
             baseline=ListFilters();
             var state=Run("status");
             if(baseline.Length==0 || baseline.Any(char.IsDigit) || baseline.Length>180 ||
@@ -59,7 +62,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
             if(!listing.Contains(tag) || listing.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')!=1)
                 return "PktMon · изменён список фильтров, запуск отменён";
             own=listing;
-            Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size","8");
+            Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size","256");
             running=true;
             age.Start();
             Thread.Sleep(350);

@@ -188,7 +188,11 @@ internal static partial class NativeTunTests
                             await server;
                             Console.WriteLine($"PASS ABtest {variant} TLS POST 32768 each way {port} -> {web}:{httpPort}");
                         } finally {
-                            Console.WriteLine("MONITOR "+variant+" "+watch.Finish(port));
+                            var packetReport=watch.Finish(port);
+                            Console.WriteLine("MONITOR "+variant+" "+packetReport);
+                            Require(packetReport.Contains("ответа True") && packetReport.Contains("SEQ [") &&
+                                packetReport.Contains("из Windows SEQ=") && !packetReport.Contains("имя недоступно"),
+                                "Incomplete PktMon coverage on "+variant);
                         }
                     } finally {engine.RequestGracefulStop(console.Signal);}
                 }
