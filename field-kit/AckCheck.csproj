@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>AckCheck.manifest</ApplicationManifest>
+    <Version>0.4.8</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../source/windows/vpn/app/PacketWatch.cs" Link="PacketWatch.cs" />
+  </ItemGroup>
+</Project>
