@@ -115,6 +115,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
                 var xml=XElement.Parse(ev.ToXml());
                 var fields=xml.Descendants().Where(x=>x.Name.LocalName=="Data" && x.Attribute("Name")!=null)
                     .ToDictionary(x=>(string)x.Attribute("Name")!,x=>x.Value);
+                if(fields.TryGetValue("Direction",out var rawDir) && uint.TryParse(rawDir,out var direction))evidence.Missing("dirETL="+direction);
                 if(!fields.TryGetValue("Payload",out var hex)){evidence.Missing("без Payload");continue;}
                 byte[] payload;
                 try{payload=Convert.FromHexString(hex);}

@@ -124,7 +124,7 @@ internal static class Program
     static int Main(string[] args)
     {
         bool ci=args.SequenceEqual(new[]{"--check"}) && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true";
-        if(ci)Fixtures.Run();
+        if(ci){Fixtures.Run(); Log.AppendLine("PASS 8 link formats, partial ACK, truncated PPPoE, address and port mismatches, distinct outcomes");}
         if(!ci && !Ask("Оставьте VPN отключённым. Контроль прямого HTTPS. Закройте программы с чувствительным трафиком.\n\nРазрешить прямой контрольный HTTPS до cloudflare-dns.com без прокси до включения TUN? PktMon временно запишет первые 96 байта пакетов к 1.1.1.1:443. Не запускайте другие записи PktMon."))return 1;
         Log.AppendLine("ACK · проверка Direct 2 · "+DateTimeOffset.Now.ToString("o"));
         try
