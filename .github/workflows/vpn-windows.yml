@@ -32,7 +32,7 @@ jobs:
           dotnet publish source/windows/vpn/app/PomogatorVpn.csproj -c Release -r win-x64 --self-contained true -o dist
           dotnet publish kit/field-kit/AckCheck.csproj -c Release -r win-x64 --self-contained true -o helper
           Copy-Item helper/AckCheck.* dist/
-          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ /out:dist/WindowsProbe.exe source/windows/vpn/probe/WindowsProbe.cs
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:exe /platform:x64 /optimize+ "/out:$pwd\dist\WindowsProbe.exe" "source\windows\vpn\probe\WindowsProbe.cs"
           $p=Start-Process -FilePath "$pwd/dist/AckCheck.exe" -ArgumentList '--check' -WorkingDirectory $pwd -Wait -PassThru
           Get-Content ack-ci.txt
           if($p.ExitCode -ne 0){throw 'No HTTPS+ACK on CI'}
