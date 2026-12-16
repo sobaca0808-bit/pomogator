@@ -1,38 +1,18 @@
-name: AckCheck Direct 3 only
+name: AckCheck Control Windows capabilities
 on:
   push:
-    branches: [test/ackcheck-direct3-048]
+    branches: [test/ack-control-independent]
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - name: Build standalone observer only
-        run: dotnet publish field-kit/AckCheck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o binout
-      - name: Parse fixtures and verify three fresh direct HTTPS captures
-        shell: pwsh
+      - shell: pwsh
         run: |
-          New-Item -ItemType Directory dist
-          Copy-Item binout/AckCheck.exe dist/
-          foreach ($n in 1..3) {
-            if(Test-Path ack-ci.txt){Remove-Item ack-ci.txt}
-            $p=Start-Process -FilePath "$pwd/dist/AckCheck.exe" -ArgumentList '--check' -WorkingDirectory $pwd -Wait -PassThru
-            Get-Content ack-ci.txt
-            if ($p.ExitCode -ne 0 -or !(Select-String -Quiet -SimpleMatch 'ACK_CONTROL=True' ack-ci.txt)){throw "No verified ACK"}
-            Copy-Item ack-ci.txt "dist/CI-$n.txt"
-          }
-          Get-FileHash dist/AckCheck.exe
-          Set-Content dist/commit.txt $env:GITHUB_SHA
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AckCheck-Direct3-win-x64
-          path: dist/
-          retention-days: 14
+          netsh trace show capturefilterhelp
+          netsh trace show status
+          pktmon filter remove help
+          pktmon list --json | Select-Object -First 38
+          (Get-WinEvent -ListProvider Microsoft-Windows-NDIS-PacketCapture).Events | select Id,Template | Format-List
+          exit 0
