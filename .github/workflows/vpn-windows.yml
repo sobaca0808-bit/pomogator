@@ -1,13 +1,13 @@
-name: Independent AckCheck Control
+name: AckRead offline fixtures only
 on:
   push:
-    branches: [test/ack-control-independent]
+    branches: [test/ack-read-offline]
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,26 +17,18 @@ jobs:
           dotnet-version: 8.0.x
       - shell: pwsh
         run: |
-          dotnet publish ack -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o binout
-          if ($LASTEXITCODE){throw 'build'}
-          New-Item -ItemType Directory dist
-          Copy-Item binout/AckCheckControl.exe dist/
-          $bad=0
-          foreach ($case in 'fail','cancel','ok') {
-            $p=Start-Process -FilePath "$pwd/dist/AckCheckControl.exe" -ArgumentList "--ci $case" -WorkingDirectory $pwd -Wait -PassThru
-            Get-Content "dist/$case.txt"
-            if ($p.ExitCode -ne 0){$bad++}
-          }
-          if ($bad){throw 'verification'}
-          Get-FileHash dist/AckCheckControl.exe
-          Set-Content dist/commit.txt $env:GITHUB_SHA
+          dotnet publish reader -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o app
+          if ($LASTEXITCODE){throw 'build failed'}
+          $p=Start-Process -FilePath "$pwd/app/AckReadOffline.exe" -ArgumentList '--fixtures' -WorkingDirectory $pwd -Wait -PassThru
+          Get-Content offline-tests.txt
+          if ($p.ExitCode -ne 0){throw 'offline test failed'}
+          Get-FileHash app/AckReadOffline.exe
+          Set-Content commit.txt $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         with:
-          name: AckCheck-Control-win-x64
+          name: AckRead-Offline-win-x64
           path: |
-            dist/AckCheckControl.exe
-            dist/commit.txt
-            dist/ok.txt
-            dist/cancel.txt
-            dist/fail.txt
+            app/AckReadOffline.exe
+            offline-tests.txt
+            commit.txt
           retention-days: 14
