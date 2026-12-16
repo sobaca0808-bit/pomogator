@@ -7,7 +7,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,7 +17,26 @@ jobs:
           dotnet-version: 8.0.x
       - shell: pwsh
         run: |
-          $env:DOTNET_NOLOGO="true"
-          dotnet build ack -c Release -o smoke
-          if($LASTEXITCODE){throw 'build'}
-          dotnet smoke/AckCheckControl.dll
+          dotnet publish ack -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o binout
+          if ($LASTEXITCODE){throw 'build'}
+          New-Item -ItemType Directory dist
+          Copy-Item binout/AckCheckControl.exe dist/
+          $bad=0
+          foreach ($case in 'fail','cancel','ok') {
+            $p=Start-Process -FilePath "$pwd/dist/AckCheckControl.exe" -ArgumentList "--ci $case" -WorkingDirectory $pwd -Wait -PassThru
+            Get-Content "dist/$case.txt"
+            if ($p.ExitCode -ne 0){$bad++}
+          }
+          if ($bad){throw 'verification'}
+          Get-FileHash dist/AckCheckControl.exe
+          Set-Content dist/commit.txt $env:GITHUB_SHA
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AckCheck-Control-win-x64
+          path: |
+            dist/AckCheckControl.exe
+            dist/commit.txt
+            dist/ok.txt
+            dist/cancel.txt
+            dist/fail.txt
+          retention-days: 14

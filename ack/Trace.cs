@@ -69,7 +69,7 @@ internal class Capture(string id){
         fDone=false;
         Pm("filter","add",Tag,"-i","1.1.1.1","-t","TCP","-p","443");
         string own=Filters();
-        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")Console.WriteLine(own);if(!Only(own))throw new IOException();
+        if(!Only(own))throw new IOException();
         File.WriteAllText(Path.Combine(Dir,"owner.txt"),own);
         stage="старт PktMon";
         pDone=false;
@@ -96,14 +96,19 @@ internal class Capture(string id){
     }
     public static string Counts(){try{return Pm("counters","--json","--zero");}catch{return "";}}
     public void Stop(bool rescue=false){
-        try{
-            if(Own(N)!=null && Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase))Net("stop");
-            nDone=Own(N)==null && (!File.Exists(N) || !Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase));
-        }catch{nDone=false;}
+        var nd=Task.Run(()=>{
+            try{
+                if(Own(N)!=null && Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase)){
+                    try{Run("netsh",12000,"trace","stop");}catch{}
+                }
+                nDone=Own(N)==null;
+            }catch{nDone=false;}
+        });
         try{
             if(Own(P)!=null)Pm("stop");
             pDone=Own(P)==null;
         }catch{pDone=false;}
+        nd.Wait();
         try{
             if(!pDone)return;
             var now=Filters();
