@@ -116,7 +116,8 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
                 var fields=xml.Descendants().Where(x=>x.Name.LocalName=="Data" && x.Attribute("Name")!=null)
                     .ToDictionary(x=>(string)x.Attribute("Name")!,x=>x.Value);
                 if(fields.TryGetValue("Direction",out var rawDir) && uint.TryParse(rawDir,out var direction))evidence.Missing("dirETL="+direction);
-                if(!fields.TryGetValue("Payload",out var hex)){evidence.Missing("без Payload");continue;}
+                if(!fields.TryGetValue("Payload",out var hex)){var fieldsOnly=fields.Keys.Where(k=>k.Length<40 && k.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_')).OrderBy(k=>k);
+                    evidence.Missing($"без Payload · ID {ev.Id} v{ev.Version} · "+string.Join(",",fieldsOnly.Take(15)));continue;}
                 byte[] payload;
                 try{payload=Convert.FromHexString(hex);}
                 catch(FormatException){evidence.Missing("формат Payload");continue;}
@@ -126,12 +127,34 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
                 evidence.Accept(payload,target,remotePort,localPort,
                     Number("ComponentId"),Number("DropReason"),Number("DropLocation"),ev.TimeCreated,group,Number("EdgeId"),uint.TryParse(fields.GetValueOrDefault("Direction"),out var dir)?dir:null);
             }
-            var result=evidence.Report(localPort,records,decoded,records==20000);
+            var result="ETL · чтение XML\n"+evidence.Report(localPort,records,decoded,records==20000);
+            result+="\n"+CompareCapture(localPort,evidence);
             ResponseSeen=evidence.ResponseSeen; AckSeen=evidence.AckSeen; Complete=records<20000;
             return result;
         }
         catch(Exception ex){return "PktMon · ошибка чтения ETL "+ex.GetType().Name;}
         finally { Dispose(); }
+    }
+    string CompareCapture(int port,TcpEvidence etl)
+    {
+        string file=Path.ChangeExtension(path,"pcapng");
+        try
+        {
+            Run("etl2pcap",path,"--out",file);
+            using var input=File.OpenRead(file);
+            var view=new TcpEvidence();
+            int packets=NativeCapture.Read(input,view,target,remotePort,port);
+            string details=view.Report(port,0,packets,false);
+            string report="PCAPNG · экспорт Windows той же ETL · номера точек — индексы PCAPNG, время не извлекается · кадров "+packets+"\n"+
+                details[details.IndexOf('\n')..].TrimStart();
+            if(etl.Incoming==0 && view.Incoming>0)
+                report+="\nЕсть вход в экспорте Windows, но нет в XML.";
+            else if(etl.Incoming==0 && view.Incoming==0)
+                report+="\nВход не сопоставлен ни в XML, ни в экспорте Windows. Это одна запись, не два независимых захвата.";
+            return report;
+        }
+        catch(Exception ex){return "PCAPNG · сверка недоступна · "+ex.GetType().Name;}
+        finally{try{File.Delete(file);}catch{}}
     }
     public void Dispose()
     {
@@ -210,6 +233,12 @@ internal sealed partial class TcpEvidence
             $"PktMon · порт {port} · ETL {records} · Payload {decoded} · совпадений {ordered.Length} · предел {limit}",
             $"SYN {ordered.Any(x=>(x.Flags&2)!=0)} · ответ с данными {first>=0} · ACK данных {(first<0?"не оценивался":ack>=0?"виден":"не найден")} · RST {(reset<0?"не виден":side(ordered[reset]))} · Drop потока {(drop<0?"не виден":"reason="+ordered[drop].Reason)}"
         };
+        var outgoing=ordered.Where(x=>!x.Back && (x.Flags&22)==16).ToArray();
+        var values=outgoing.Select(x=>x.Ack).Distinct().Take(12).ToArray();
+        lines.Add($"Исходящие ACK · событий {outgoing.Length} · первые разные значения "+string.Join(",",values)+
+            " · без ответа не доказывают ACK конкретных данных");
+        foreach(var c in ordered.GroupBy(x=>x.Component).Take(24))
+            lines.Add($"Точка {c.Key} · вход {c.Count(x=>x.Back)} · выход {c.Count(x=>!x.Back)}");
         if(first>=0)lines.Add($"Первый видимый ответ SEQ [{segment.Seq},{end}) LEN={segment.Length}. Повторы с тем же диапазоном возможны.");
         else lines.Add("Нет сопоставленного ответа. ACK данных оценить нельзя.");
         var ids=ordered.Where(Same).Select(x=>x.Component)
@@ -224,7 +253,7 @@ internal sealed partial class TcpEvidence
             var s=ordered[i];
             string a=(s.Flags&16)!=0?s.Ack.ToString():"-";
             var role=Same(s)?"DATA":i==ack?"ACK":"FLOW";
-            events.Add($"{role} {s.Time:yyyy-MM-dd HH:mm:ss.fffffff}Z C{s.Component}/{s.Edge} G{s.Group} {side(s)} SEQ={s.Seq} LEN={s.Length} ACK={a} RST={(s.Flags&4)!=0} reason={s.Reason} location={s.Location}");
+            events.Add($"{role} {(s.Time?.ToString("yyyy-MM-dd HH:mm:ss.fffffffZ")??"без-времени")} C{s.Component}/{s.Edge} G{s.Group} {side(s)} SEQ={s.Seq} LEN={s.Length} ACK={a} RST={(s.Flags&4)!=0} reason={s.Reason} location={s.Location}");
         }
         return string.Join("\n",lines.Concat(events))+"\n"+Diagnostic();
     }

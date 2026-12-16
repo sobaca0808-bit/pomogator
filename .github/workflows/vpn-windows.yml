@@ -1,7 +1,7 @@
-name: AckCheck Direct 2 only
+name: AckCheck Direct 3 only
 on:
   push:
-    branches: [test/ackcheck-direct-048]
+    branches: [test/ackcheck-direct3-048]
 permissions:
   contents: read
 jobs:
@@ -33,6 +33,6 @@ jobs:
           Set-Content dist/commit.txt $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         with:
-          name: AckCheck-Direct2-win-x64
+          name: AckCheck-Direct3-win-x64
           path: dist/
           retention-days: 14

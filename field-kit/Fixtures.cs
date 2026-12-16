@@ -43,6 +43,13 @@ internal static class Fixtures
         Check(!x.ResponseSeen && !x.AckSeen && report.Contains("обрезан TCP") && report.Contains("другой порт ПК") &&
             report.Contains("другой локальный адрес") && report.Contains("другой порт цели"),"mismatch");
         Check(Program.Outcome(true,true,false,false)!=Program.Outcome(false,true,false,false),"https vs capture");
+        var onlyOut=new TcpEvidence();
+        for(int i=0;i<72;i++){
+            onlyOut.Accept(Frame(false,mac+"0800"),host,443,port,1,0,0);
+            onlyOut.Accept(Frame(false,pppoe),host,443,port,2,0,0);
+        }
+        onlyOut.Report(port);
+        Check(onlyOut.Outgoing==144 && onlyOut.Incoming==0 && !onlyOut.ResponseSeen && !onlyOut.AckSeen,"outgoing only");
         TunConfig.Address=TunConfig.Tunnel;
     }
 }

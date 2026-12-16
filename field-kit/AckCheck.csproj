@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>AckCheck.manifest</ApplicationManifest>
-    <Version>0.4.8.2</Version>
+    <Version>0.4.8.3</Version>
   </PropertyGroup>
 </Project>
