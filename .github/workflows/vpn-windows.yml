@@ -65,8 +65,12 @@ jobs:
           if(Test-Path $root){throw 'requires fresh runner'}
           $null=[Observer]::Paths()
           if([Diagnostics.Process]::GetProcessesByName("AckCheckControl").Length){throw "runner busy"}
+          $work=New-Item -ItemType Directory -Path (Join-Path $pwd 'isolated')
+          $emptyDist=New-Item -ItemType Directory -Path (Join-Path $work.FullName 'dist')
+          $normal=Join-Path $emptyDist.FullName 'ok.txt'
+          if(Test-Path $normal){throw 'report collision'}
           $watch=[Diagnostics.Stopwatch]::StartNew()
-          $main=Start-Process -FilePath $exe -ArgumentList '--ci ok' -WorkingDirectory $pwd -PassThru
+          $main=Start-Process -FilePath $exe -ArgumentList '--ci ok' -WorkingDirectory $work.FullName -PassThru
           do{
             Start-Sleep -Milliseconds 30
             if ($main.HasExited -or $watch.Elapsed.TotalSeconds -gt 20){throw 'no session directory'}
@@ -97,7 +101,7 @@ jobs:
             if($last -ne $state){Write-Output "TEST state $state t=$($watch.ElapsedMilliseconds)";$last=$state}
             $peak=[Math]::Max($both,$peak)
             if($main.HasExited -or $guard.HasExited -or $watch.Elapsed.TotalSeconds -gt 30){
-              if(Test-Path dist/ok.txt){Get-Content dist/ok.txt | Select-Object -First 9}
+              if(Test-Path $normal){Get-Content $normal | Select-Object -First 9}
               throw "no overlap; peak=$peak"}
             if($both -lt 6){Start-Sleep -Milliseconds 29}
           }until($both -ge 6)
@@ -127,11 +131,11 @@ jobs:
           $remaining=[Observer]::Paths()
           $restored=(Read-FilterList) -eq $initial
           Write-Output "TEST milliseconds after exit NDIS-last=$lastN NDIS-absent=$fn PktMon-last=$lastP PktMon-absent=$fp filter-last=$lastF filter-restored=$ff"
-          Write-Output "TEST final PktMon=$($remaining -contains $p) NDIS=$($remaining -contains $n) filtersRestored=$restored guardExited=$($guard.HasExited) normalReport=$(Test-Path dist/ok.txt)"
+          Write-Output "TEST final PktMon=$($remaining -contains $p) NDIS=$($remaining -contains $n) filtersRestored=$restored guardExited=$($guard.HasExited) normalReport=$(Test-Path $normal)"
           if(!(Test-Path $report)){throw 'missing watchdog report'}
           $s=(Get-Content $report -Raw).Trim()
           Write-Output "TEST $s"
-          if($guard.HasExited){Write-Output "TEST guardExitMs=$([int]($guard.ExitTime.ToUniversalTime()-$exit).TotalMilliseconds)"}
-          if($s -notmatch 'PktMon True, NDISCAP True, фильтр снят True' -or ($remaining -contains $p) -or ($remaining -contains $n) -or !$restored -or !$guard.HasExited -or (Test-Path dist/ok.txt) -or $null -eq $lastP -or $null -eq $lastN -or $null -eq $ff){throw 'shutdown not confirmed'}
+          
+          if($s -notmatch 'PktMon True, NDISCAP True, фильтр снят True' -or ($remaining -contains $p) -or ($remaining -contains $n) -or !$restored -or !$guard.HasExited -or (Test-Path $normal) -or $null -eq $lastP -or $null -eq $lastN -or $null -eq $ff){throw 'shutdown not confirmed'}
           Write-Output 'TEST PASS'
           
