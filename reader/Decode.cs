@@ -65,6 +65,7 @@ internal sealed partial class TcpEvidence
            BinaryPrimitives.ReadUInt32BigEndian(t[8..]),t[13],data,timestamp!.Value);
     }
     internal void Ndis(byte[] b,int port,uint id,DateTime time){
+        unparsed++;
         int pos=14;
         int word(int i)=>b[i]*256+b[i+1];
         uint dword(int i)=>((uint)word(i)<<16)|(uint)word(i+2);
@@ -79,11 +80,12 @@ internal sealed partial class TcpEvidence
         int ip=4*(b[pos]&15),tcp=pos+ip;
         if(ip<20||b.Length<tcp+20)return;
         
+        unparsed--;
         const uint peer=0x01010101;
         bool back=dword(pos+12)==peer && word(tcp)==443 && word(tcp+2)==port;
         if(!back && !(dword(pos+16)==peer && word(tcp)==port && word(tcp+2)==443))return;
         int h=(b[tcp+12]>>4)*4,len=word(pos+2)-ip-h;
-        if(h<20||len<0)return;
+        if(h<20||len<0){unparsed++;return;}
         Record(new IPAddress(b.AsSpan(pos+(back?16:12),4)).ToString(),back,dword(tcp+4),dword(tcp+8),b[tcp+13],len,time);
     }
 }

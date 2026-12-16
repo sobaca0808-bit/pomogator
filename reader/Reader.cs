@@ -28,13 +28,13 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
     void Fault(Exception ex){
         int code=ex.HResult;
         bad++;
-        if(failures.Count<4)failures.Add($"событие {total} · {stage} · {ex.GetType().Name} 0x{code:X8}");
+        if(failures.Count<4)failures.Add($"позиция {(stage=="чтение события ETL"?total+1:total)} · {stage} · {ex.GetType().Name} 0x{code:X8}");
     }
     internal void FileRead(string path){
         try{
             stage="проверка файла";
             var info=new FileInfo(path);
-            if((info.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){error="Файл недоступен локально или является ссылкой";return;}
+            if((File.GetAttributes(path) & (FileAttributes.ReparsePoint|FileAttributes.Offline))!=0){error="Файл недоступен локально или является ссылкой";return;}
             if(info.Length==0){error="Пустой файл";return;}
             stage="открытие ETL (EventLogReader)";
             using var r=new EventLogReader(new EventLogQuery(path,PathType.FilePath));
@@ -53,7 +53,9 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
                     return new Row(name,time,()=>value);
                 }
             });
-        }catch(Exception e){Fault(e);error="Не удалось открыть или завершить чтение";}
+        }catch(FileNotFoundException e){Fault(e);error="Файл отсутствует";}
+        catch(UnauthorizedAccessException e){Fault(e);error="Нет доступа к файлу";}
+        catch(Exception e){Fault(e);error="Не удалось открыть или завершить чтение";}
     }
     bool Within(DateTime? t)=>t.HasValue && t.Value>=spec.Start && t.Value<=spec.Start.AddSeconds(10);
     internal void Read(Func<Row?> next){
@@ -98,7 +100,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
         if(error!="")s.AppendLine(error);
         foreach(var f in failures)s.AppendLine(f);
         if(bad>failures.Count)s.AppendLine($"Дополнительно ошибок {bad-failures.Count}");
-        if(nd)s.AppendLine($"Другой или неизвестный IF · {badIf}");
+        if(nd)s.AppendLine($"Другой или неизвестный IF · {badIf} · отброшено по формату или заголовку {unparsed}");
         else s.AppendLine($"Формат неизвестен или заголовок неполный · {unparsed}");
         if(overflow)s.AppendLine("Лимит сопоставления 50 000 наблюдений");
         s.AppendLine($"По цели и портам · вход {samples.Count(x=>x.Back)} · выход {samples.Count(x=>!x.Back)}");

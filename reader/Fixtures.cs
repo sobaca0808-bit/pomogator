@@ -53,10 +53,12 @@ static class Fixtures
         var missing=new TcpEvidence(true,s);
         missing.FileRead(Path.Combine(Environment.CurrentDirectory,"nonexistent.etl"));
         Check(!missing.complete&&missing.Describe().Contains("проверка файла"),"missing local file");
+        Check(missing.Describe().Contains("Файл отсутствует"),"precise file absence");
         var temp=Path.Combine(Environment.CurrentDirectory,"invalid-fixture.etl");
         File.WriteAllBytes(temp,new byte[256]);
         var invalid=new TcpEvidence(false,s);
         invalid.FileRead(temp);
+        File.AppendAllText(output,invalid.Describe());
         Check(invalid.bad>0&&!invalid.complete,"unreadable ETL rejected");
     }
 }
