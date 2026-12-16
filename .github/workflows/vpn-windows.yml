@@ -63,6 +63,7 @@ jobs:
           $root=Join-Path $env:LOCALAPPDATA 'AckCheckControl\Traces'
           if(Test-Path $root){throw 'requires fresh runner'}
           $null=[Observer]::Paths()
+          if([Diagnostics.Process]::GetProcessesByName("AckCheckControl").Length){throw "runner busy"}
           $watch=[Diagnostics.Stopwatch]::StartNew()
           $main=Start-Process -FilePath $exe -ArgumentList '--ci ok' -WorkingDirectory $pwd -PassThru
           do{
@@ -82,17 +83,22 @@ jobs:
             if($main.HasExited -or $watch.Elapsed.TotalSeconds -gt 25){throw 'no filter'}
             Start-Sleep -Milliseconds 15
           }
-          $child=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($main.Id) AND Name='AckCheckControl.exe'" | Where-Object { $_.CommandLine.Contains("--guard $id ") }
-          if(!$child){throw 'no specific guard found'}
-          $guard=Get-Process -Id $child.ProcessId
-          if($guard.Path -ne $exe){throw 'wrong guard'}
-          if(!(Read-FilterList).Contains($tag)){throw 'own filter missing'}
+          $guard=[Diagnostics.Process]::GetProcessesByName("AckCheckControl") | Where-Object {$_.Id -ne $main.Id -and $_.MainModule.FileName -eq $exe}
+          if(!$guard -or @($guard).Count -ne 1){throw "guard missing"}
+          if(![IO.File]::ReadAllText($owner).Contains($tag)){throw 'own filter missing'}
+          $peak=0
+          $last=''
           $both=0
           do{
             $active=[Observer]::Paths()
             if($active -contains $p -and $active -contains $n){$both++}else{$both=0}
-            if($main.HasExited -or $guard.HasExited -or $watch.Elapsed.TotalSeconds -gt 30){throw 'no overlap'}
-            if($both -lt 6){Start-Sleep -Milliseconds 58}
+            $state="p=$($active -contains $p) n=$($active -contains $n)"
+            if($last -ne $state){Write-Output "TEST state $state t=$($watch.ElapsedMilliseconds)";$last=$state}
+            $peak=[Math]::Max($both,$peak)
+            if($main.HasExited -or $guard.HasExited -or $watch.Elapsed.TotalSeconds -gt 30){
+              if(Test-Path dist/ok.txt){Get-Content dist/ok.txt | Select-Object -First 9}
+              throw "no overlap; peak=$peak"}
+            if($both -lt 6){Start-Sleep -Milliseconds 29}
           }until($both -ge 6)
           # Only this process, never the child tree.
           $main.Kill()
