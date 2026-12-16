@@ -1,4 +1,4 @@
-name: AckCheck Control Windows capabilities
+name: Independent AckCheck Control
 on:
   push:
     branches: [test/ack-control-independent]
@@ -7,12 +7,16 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
       - shell: pwsh
         run: |
-          netsh trace show capturefilterhelp
-          netsh trace show status
-          pktmon filter remove help
-          pktmon list --json | Select-Object -First 38
-          (Get-WinEvent -ListProvider Microsoft-Windows-NDIS-PacketCapture).Events | select Id,Template | Format-List
-          exit 0
+          dotnet build ack -c Release -o smoke
+          if($LASTEXITCODE){throw 'build'}
+          dotnet smoke/AckCheckControl.dll
