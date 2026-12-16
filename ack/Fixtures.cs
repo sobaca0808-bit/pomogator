@@ -31,6 +31,7 @@ internal static class Fixtures
             v.Report(port);Check(v.ResponseSeen && !v.AckSeen,"partial ack");
             v.Accept(Frame(false,""),host,443,port,1,0,0);
             v.Report(port);Check(v.AckSeen && v.Incoming==1 && v.Outgoing==2,"format "+prefix);
+            if(prefix==pppoe || prefix==mac+"0800"){var independent=new TcpEvidence();var ts=DateTime.UtcNow;independent.Ndis(Frame(true,prefix),port,2,ts);independent.Ndis(Frame(false,prefix),port,2,ts.AddMilliseconds(1));independent.Report(port);Check(independent.AckSeen,"ndis data then ack");}
         }
         var x=new TcpEvidence();
         x.Accept(Frame(true,pppoe)[..54],host,443,port,1,0,0);

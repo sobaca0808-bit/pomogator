@@ -77,10 +77,12 @@ internal class Capture(string id){
         Thread.Sleep(300);
         if(Own(P)==null)throw new IOException();
     }
+    public bool SameFilter()=>File.ReadAllText(Path.Combine(Dir,"owner.txt"))==Filters();
     bool Only(string value)=>value.Contains(Tag)&&value.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')==1;
     public void StartN(string guid,bool ppp,bool fail){
         stage="готовность NDISCAP";
         string help=Net("show","capturefilterhelp");
+        if(ppp && !help.Contains("CustomMac",StringComparison.OrdinalIgnoreCase))throw new IOException();
         if(!help.Contains("PacketTruncateBytes",StringComparison.OrdinalIgnoreCase) || !help.Contains("CaptureInterface",StringComparison.OrdinalIgnoreCase))throw new IOException();
         if(Session.All().Any(x=>Regex.IsMatch(x.Name,"^(NetshTrace|NetTrace)$",RegexOptions.IgnoreCase)))throw new IOException();
         stage="старт NDISCAP";
@@ -114,7 +116,7 @@ internal class Capture(string id){
             var now=Filters();
             if(!now.Contains(Tag)){fDone=true;return;}
             var owner=Path.Combine(Dir,"owner.txt");
-            if(Only(now)&&File.Exists(owner)&&File.ReadAllText(owner)==now&&Filters()==now){
+            if(Only(now)&&File.Exists(owner)&&File.ReadAllText(owner)==now&&Empty(Pm("status"))&&Filters()==now){
                 Pm("filter","remove");fDone=Empty(Filters());
             }else fDone=false;
         }catch{fDone=false;}

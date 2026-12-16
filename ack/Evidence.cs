@@ -15,6 +15,7 @@ internal sealed partial class TcpEvidence{
     public uint firstSeq,end,cover;
     public DateTime? firstTime,ackTime;
     public int frames;
+    bool isNdis;
     public string Report(int port){
         var ordered=samples.OrderBy(x=>x.Time).ToArray();
         var result=new StringBuilder();
@@ -32,7 +33,7 @@ internal sealed partial class TcpEvidence{
         }else result.AppendLine("Входящие данные не найдены, ACK не оценён");
         foreach(var c in ordered.GroupBy(s=>(s.Component,s.Edge)).Take(32))
             result.AppendLine($"C{c.Key.Component}/{c.Key.Edge} · вход {c.Count(x=>x.Back)} · выход {c.Count(x=>!x.Back)} · отметки Drop {c.Count(x=>x.Reason!=0 || x.Location!=0)}");
-        return result.AppendLine(Diagnostic()).ToString();
+        return (isNdis?result:result.AppendLine(Diagnostic())).ToString();
     }
     // Separate parser for Ethernet NDIS fragments; never use the PktMon decoder on these bytes.
     internal void Ndis(byte[] b,int port,uint id,DateTime time){
@@ -59,6 +60,7 @@ internal sealed partial class TcpEvidence{
         samples.Add(new(time,id,0,0,back,dword(tcp+4),dword(tcp+8),b[tcp+13],len,0,0));
     }
     public void Read(string file,bool nd,int port,DateTime start,DateTime finish){
+        isNdis=nd;
         using var r=new EventLogReader(new EventLogQuery(file,PathType.FilePath));
         for(int i=0;i<20000;i++){
             using var e=r.ReadEvent();if(e==null)return;

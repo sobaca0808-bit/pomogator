@@ -36,7 +36,7 @@ class Program{
             using var guard=Process.Start(new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,Arguments=$"--guard {id} {Environment.ProcessId}"})!;
             if(!ready.WaitOne(9000)){ev.Set();throw new TimeoutException();}
             try{trial.Execute();}
-            finally{ev.Set();}
+            finally{if(!trial.clean){trial.cap.Stop();}ev.Set();}
             success=trial.clean && test switch {
                 "fail"=>trial.secondFailed&&!trial.asked&&!trial.ready,
                 "cancel"=>trial.ready&&!trial.asked&&trial.cancelled,
@@ -54,6 +54,8 @@ class Program{
         if(args.Length==3 && args[0]=="--guard" && int.TryParse(args[2],out int pid)){try{return Guard(args[1],pid);}catch{return 2;}}
         if(args.Length==2 && args[0]=="--ci" && args[1] is "fail" or "cancel" or "ok" && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")return Run(args[1],CancellationToken.None);
         if(args.Length>0)return 2;
+        using var gate=new Mutex(true,"Global\\AckControlSingle048",out bool alone);
+        if(!alone){MessageBox.Show("Окно контроля уже открыто.");return 1;}
         Application.EnableVisualStyles();
         using var form=new Form{Text="AckCheck Control",Width=560,Height=345,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false};
         var label=new Label{Dock=DockStyle.Fill,Padding=new Padding(20),Text="Оставьте VPN отключённым. Закройте программы с личным трафиком. Не запускайте другие записи.\n\nОдин прямой запрос к cloudflare-dns.com. PktMon и NDISCAP запишут заголовки. На PPPoE в локальной записи могут быть заголовки других соединений, включая трафик раздачи. Если это недопустимо, закройте окно.\n\nТрассы остаются на ПК в %LOCALAPPDATA%\\AckCheckControl\\Traces. В чат передавайте только отчёт с рабочего стола."};

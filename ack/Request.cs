@@ -6,13 +6,13 @@ using System.IO;
 using System.Text;
 using System.Diagnostics;
 namespace Pomogator.Vpn;
-internal class Trial(string id,string test,CancellationToken cancel)
+internal partial class Trial(string id,string test,CancellationToken cancel)
 {
     internal Capture cap=new(id);
     internal bool asked,https,ready,clean,paired,secondFailed,cancelled;
     public StringBuilder report=new();
     DateTime start,end;
-    int port;
+    int port,adapter;
     static IPAddress Route(){
         using var s=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
         s.Connect(IPAddress.Parse("1.1.1.1"),443); // local route selection only, no send
@@ -54,6 +54,7 @@ internal class Trial(string id,string test,CancellationToken cancel)
             var (nic,ppp)=Select(ip);
             if(!Guid.TryParse(nic.Id,out var guid))throw new IOException();
             report.AppendLine($"Маршрут {(ppp?"PPP · единственный кандидат Ethernet":"Ethernet")} · IF {nic.GetIPProperties().GetIPv4Properties().Index}");
+            adapter=nic.GetIPProperties().GetIPv4Properties().Index;
             Endpoint.Address=ip.ToString();
             using var bound=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
             bound.Bind(new IPEndPoint(ip,0));port=((IPEndPoint)bound.LocalEndPoint!).Port;
@@ -66,10 +67,12 @@ internal class Trial(string id,string test,CancellationToken cancel)
             cap.stage="сверка двух записей";
             if(test=="fail")throw new IOException();
             cap.before=Capture.Counts();
-            if(!ip.Equals(Route())||Select(ip).nic.Id!=nic.Id || cap.Own(cap.P)==null || cap.Own(cap.N)==null)throw new IOException();
+            if(!cap.SameFilter()||!ip.Equals(Route())||Select(ip).nic.Id!=nic.Id || cap.Own(cap.P)==null || cap.Own(cap.N)==null)throw new IOException();
             ready=true;
             report.AppendLine($"Оба источника активны UTC {DateTime.UtcNow:O} · локальный порт {port} · 1.1.1.1:443");
-            if(test=="cancel")throw new OperationCanceledException();
+            using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            if(test=="cancel")linked.Cancel();
+            linked.Token.ThrowIfCancellationRequested();
             cap.stage="прямой HTTPS";
             Probe(bound).GetAwaiter().GetResult();
             Thread.Sleep(400);
@@ -79,7 +82,7 @@ internal class Trial(string id,string test,CancellationToken cancel)
             end=DateTime.UtcNow;
             report.AppendLine(!asked?"HTTPS не отправлен":https?"HTTPS · TLS + HTTP 200 и тело":"HTTPS не подтверждён");
             try{
-                if(cap.Own(cap.P)!=null)cap.counters=Capture.Counts();
+                if(ready&&cap.Own(cap.P)!=null)cap.counters=Capture.Counts();
                 foreach(var f in new[]{cap.P,cap.N}){
                     var stats=cap.Own(f);
                     report.AppendLine("ETW "+Path.GetFileName(f)+" перед остановкой · "+(stats?.Summary??"не измерено"));
@@ -89,7 +92,7 @@ internal class Trial(string id,string test,CancellationToken cancel)
             clean=cap.pDone&&cap.nDone&&cap.fDone;
             report.AppendLine($"Подтверждена остановка · PktMon {cap.pDone} · NDISCAP {cap.nDone} · фильтр снят {cap.fDone}");
         }
-        if(!clean||!asked)return;
+        if(!clean||!asked){report.AppendLine("Оценка потока не выполнялась");return;}
         var a=new TcpEvidence();var b=new TcpEvidence();
         foreach(var v in new[]{a,b}){
             bool nd=v==b;
@@ -99,10 +102,11 @@ internal class Trial(string id,string test,CancellationToken cancel)
         }
         report.AppendLine("Критерий независимого источника · "+(b.AckSeen?"выполнен":"не подтверждён"));
         if(a.AckSeen&&b.AckSeen){
-            paired=a.firstSeq==b.firstSeq && a.end==b.end && Math.Abs((a.firstTime!.Value-b.firstTime!.Value).TotalMilliseconds)<1000;
+            paired=b.Components.Contains((uint)adapter) && a.firstSeq==b.firstSeq && a.end==b.end &&
+                Math.Abs((a.firstTime!.Value-b.firstTime!.Value).TotalMilliseconds)<1000 &&
+                Math.Abs((a.ackTime!.Value-b.ackTime!.Value).TotalMilliseconds)<1000;
             report.AppendLine("Один диапазон в пределах 1 с · "+paired);
         }
         Summary(a);
     }
-    void Summary(TcpEvidence a){}
 }
