@@ -16,17 +16,17 @@ internal partial class Trial
     }
     static Dictionary<string,(long p,long b)> CountsFor(string json,uint id){
         var r=new Dictionary<string,(long,long)>();
-        using var doc=JsonDocument.Parse(json);
-        foreach(var c in Components(doc.RootElement).Where(v=>v.GetProperty("Id").GetUInt32()==id)){
-            if(!c.TryGetProperty("Counters",out var counts))continue;
+        using var doc=JsonDocument.Parse(json,new JsonDocumentOptions {AllowTrailingCommas=true});
+        foreach(var c in Components(doc.RootElement).Where(v=>v.GetProperty("Id").ToString()==id.ToString())){
+            if(!c.TryGetProperty("Counters",out var counts)||counts.ValueKind!=JsonValueKind.Array)continue;
             int edge=0;
             foreach(var item in counts.EnumerateArray()){
                 edge++;
-                if(!item.TryGetProperty("Type",out var type)||type.ToString() is not ("Flows" or "Drops"))continue;
+                if(item.ValueKind!=JsonValueKind.Object||!item.TryGetProperty("Type",out var type)||type.ToString() is not ("Flows" or "Drops"))continue;
                 foreach(var side in new[]{"Inbound","Outbound"}){
-                    if(!item.TryGetProperty(side,out var v)||!v.TryGetProperty("Packets",out var p)||!v.TryGetProperty("Bytes",out var b))continue;
+                    if(item.ValueKind!=JsonValueKind.Object||!item.TryGetProperty(side,out var v)||v.ValueKind!=JsonValueKind.Object||!v.TryGetProperty("Packets",out var p)||!v.TryGetProperty("Bytes",out var b))continue;
                     var key=edge+" "+type+" "+side;
-                    r.Add(key,(p.GetInt64(),b.GetInt64()));
+                    if(long.TryParse(p.ToString(),out var packets)&&long.TryParse(b.ToString(),out var bytes))r.TryAdd(key,(packets,bytes));
                 }
             }
         }
@@ -50,6 +50,7 @@ internal partial class Trial
                 }
                 report.AppendLine($"из {keys.Length} строк нулевые дельты опущены · "+string.Join("; ",totals));
             }
-        }catch{report.AppendLine("Карта или счётчики · не измерено");}
+        }catch(Exception e){report.AppendLine("Карта или счётчики · не измерено · "+e.GetType().Name);
+            if(test=="ok")report.AppendLine($"CI sizes {cap.before.Length}/{cap.counters.Length} · "+e.StackTrace?.Split(" in D:")[0].Split('\n')[0]);}
     }
 }

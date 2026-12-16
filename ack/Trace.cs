@@ -97,20 +97,29 @@ internal class Capture(string id){
         if(Own(N)==null || Own(P)==null || !Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase))throw new IOException();
     }
     public static string Counts(){try{return Pm("counters","--json","--zero");}catch{return "";}}
+    bool Stopped(string path){
+        int absent=0;
+        for(int i=0;i<18;i++){
+            Thread.Sleep(125);
+            try{absent=Own(path)==null?absent+1:0;if(absent==2)return true;}catch{absent=0;}
+        }
+        return false;
+    }
     public void Stop(bool rescue=false){
-        var nd=Task.Run(()=>{
+        void FinishN(){
             try{
                 if(Own(N)!=null && Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase)){
                     try{Run("netsh",12000,"trace","stop");}catch{}
                 }
-                nDone=Own(N)==null;
+                nDone=Stopped(N);
             }catch{nDone=false;}
-        });
+        }
+        FinishN();
         try{
             if(Own(P)!=null)Pm("stop");
-            pDone=Own(P)==null;
+            pDone=Stopped(P);
         }catch{pDone=false;}
-        nd.Wait();
+        if(!nDone)FinishN();
         try{
             if(!pDone)return;
             var now=Filters();
