@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
@@ -14,6 +15,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     readonly string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PMT-"+Guid.NewGuid().ToString("N")+".etl");
     bool installed, running;
+    Dictionary<uint,string> components=new();
     string baseline="";
     readonly Stopwatch age=new();
     internal bool Expired=>running && age.Elapsed.TotalSeconds>15;
@@ -35,6 +37,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     {
         try
         {
+            try { components=PacketComponents.Read(Run("list","--json")); } catch { components.Clear(); }
             baseline=ListFilters();
             var state=Run("status");
             if(baseline.Length==0 || baseline.Any(char.IsDigit) || baseline.Length>180 ||
@@ -80,21 +83,25 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
         try
         {
             using var reader=new EventLogReader(new EventLogQuery(path,PathType.FilePath));
-            var evidence=new TcpEvidence();
+            var evidence=new TcpEvidence(components);
+            int records=0,decoded=0;
             for(int i=0;i<20000;i++)
             {
                 using var ev=reader.ReadEvent();
                 if(ev==null)break;
+                records++;
                 if(ev.ProviderName!="Microsoft-Windows-PktMon")continue;
                 var xml=XElement.Parse(ev.ToXml());
                 var fields=xml.Descendants().Where(x=>x.Name.LocalName=="Data" && x.Attribute("Name")!=null)
                     .ToDictionary(x=>(string)x.Attribute("Name")!,x=>x.Value);
                 if(!fields.TryGetValue("Payload",out var hex)) continue;
                 uint Number(string key)=>uint.TryParse(fields.GetValueOrDefault(key),out var n)?n:0;
+                decoded++;
+                ulong.TryParse(fields.GetValueOrDefault("PktGroupId"),out var group);
                 evidence.Accept(Convert.FromHexString(hex),target,remotePort,localPort,
-                    Number("ComponentId"),Number("DropReason"),Number("DropLocation"));
+                    Number("ComponentId"),Number("DropReason"),Number("DropLocation"),ev.TimeCreated,group,Number("EdgeId"));
             }
-            return evidence.Report(localPort);
+            return evidence.Report(localPort,records,decoded,records==20000);
         }
         catch(Exception ex){return "PktMon · ошибка чтения ETL "+ex.GetType().Name;}
         finally { Dispose(); }
@@ -106,13 +113,49 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     }
 }
 
+internal static class PacketComponents
+{
+    // Do not export the full inventory, binding properties, interface GUIDs or MAC addresses.
+    internal static Dictionary<uint,string> Read(string json)
+    {
+        using var doc=JsonDocument.Parse(json);
+        var map=new Dictionary<uint,string>();
+        void Visit(JsonElement value)
+        {
+            if(value.ValueKind==JsonValueKind.Array){foreach(var item in value.EnumerateArray())Visit(item);return;}
+            if(value.ValueKind!=JsonValueKind.Object)return;
+            if(value.TryGetProperty("Id",out var key) && key.ValueKind==JsonValueKind.Number &&
+                key.TryGetUInt32(out uint id) && value.TryGetProperty("Name",out var n))
+            {
+                string Clean(string field)
+                {
+                    if(!value.TryGetProperty(field,out var v) || v.ValueKind!=JsonValueKind.String)return "";
+                    var label=v.GetString()??"";
+                    if(label.Contains("://") || label.Contains('@') || label.Contains('\\'))return "[скрыто]";
+                    return new string(label.Where(c=>!char.IsControl(c)).Take(64).ToArray());
+                }
+                var name=string.Join("/",new[]{Clean("Name"),Clean("DriverName"),Clean("Type")}.Where(s=>s.Length>0));
+                if(name.Length>0 && map.TryGetValue(id,out var prior) && prior!=name)
+                    name=prior.Contains(name,StringComparison.Ordinal)?prior:prior+" | "+name;
+                if(name.Length>0)map[id]=name[..Math.Min(name.Length,160)];
+            }
+            foreach(var child in value.EnumerateObject())
+                if(child.Name is not ("Properties" or "Counters"))Visit(child.Value);
+        }
+        Visit(doc.RootElement);
+        return map;
+    }
+}
+
 internal sealed class TcpEvidence
 {
-    uint? end;
-    bool ack,syn;
-    readonly HashSet<uint> components=new();
-    readonly HashSet<string> drops=new(),resets=new();
-    internal void Accept(ReadOnlySpan<byte> b,string remote,int remotePort,int localPort,uint component,uint reason,uint location)
+    readonly record struct Sample(DateTime? Time,uint Component,ulong Group,uint Edge,bool Back,uint Seq,
+        uint Ack,byte Flags,int Length,uint Reason,uint Location);
+    readonly List<Sample> samples=new();
+    readonly Dictionary<uint,string> names;
+    internal TcpEvidence(Dictionary<uint,string>? names=null)=>this.names=names??new();
+    internal void Accept(ReadOnlySpan<byte> b,string remote,int remotePort,int localPort,uint component,uint reason,uint location,
+        DateTime? timestamp=null,ulong group=0,uint edge=0)
     {
         if(b.Length>=34 && b[12]==8 && b[13]==0 && (b[14]>>4)==4)b=b[14..];
         if(b.Length<40 || b[0]>>4!=4 || b[9]!=6 || (BinaryPrimitives.ReadUInt16BigEndian(b[6..])&0x3fff)!=0)return;
@@ -124,18 +167,52 @@ internal sealed class TcpEvidence
         int a=BinaryPrimitives.ReadUInt16BigEndian(t), z=BinaryPrimitives.ReadUInt16BigEndian(t[2..]);
         bool back=src==remote && dst==TunConfig.Address && a==remotePort && z==localPort;
         if(!back && !(src==TunConfig.Address && dst==remote && a==localPort && z==remotePort))return;
-        var direction=back?"к Windows":"из Windows";
-        if(reason!=0 && drops.Count<6)drops.Add($"{direction} component={component} reason={reason} location={location}");
-        if((t[13]&4)!=0){resets.Add(direction);return;}
-        if((t[13]&2)!=0){syn=true;return;}
         int h=(t[12]>>4)*4, data=BinaryPrimitives.ReadUInt16BigEndian(b[2..])-ip-h;
         if(h<20 || data<0)return;
-        if(back && data>0)
-        {
-            end??=unchecked(BinaryPrimitives.ReadUInt32BigEndian(t[4..])+(uint)data);
-            if(components.Count<20)components.Add(component);
-        }
-        if(!back && end.HasValue && (t[13]&16)!=0 && unchecked((int)(BinaryPrimitives.ReadUInt32BigEndian(t[8..])-end.Value))>=0)ack=true;
+        samples.Add(new(timestamp?.ToUniversalTime(),component,group,edge,back,
+            BinaryPrimitives.ReadUInt32BigEndian(t[4..]),BinaryPrimitives.ReadUInt32BigEndian(t[8..]),t[13],data,reason,location));
     }
-    internal string Report(int port)=>$"PktMon · порт {port} · SYN {syn} · ответ с данными {end.HasValue} · компоненты {string.Join(",",components)} · ACK наблюдаемого ответа {ack} · RST {string.Join(",",resets.DefaultIfEmpty("не виден"))} · Drop {string.Join(", ",drops.DefaultIfEmpty("не виден"))}";
+    internal string Report(int port,int records=0,int decoded=0,bool limit=false)
+    {
+        var ordered=samples.OrderBy(x=>x.Time).ToArray();
+        int first=Array.FindIndex(ordered,x=>x.Back && x.Length>0 && (x.Flags&6)==0);
+        Sample segment=first<0?default:ordered[first];
+        uint end=unchecked(segment.Seq+(uint)segment.Length);
+        bool Same(Sample s)=>first>=0 && s.Back && s.Seq==segment.Seq && s.Length==segment.Length && (s.Flags&6)==0;
+        bool Confirms(Sample s)=>!s.Back && (s.Flags&22)==16 && unchecked((int)(s.Ack-end))>=0;
+        bool Alert(Sample s)=>(s.Flags&4)!=0 || s.Reason!=0 || s.Location!=0;
+        int ack=first<0?-1:Array.FindIndex(ordered,first+1,Confirms);
+        int reset=Array.FindIndex(ordered,x=>(x.Flags&4)!=0);
+        int drop=Array.FindIndex(ordered,x=>x.Reason!=0||x.Location!=0);
+        string side(Sample s)=>s.Back?"к Windows":"из Windows";
+        var lines=new List<string>{
+            $"PktMon · порт {port} · ETL {records} · заголовков {decoded} · совпадений {ordered.Length} · предел {limit}",
+            $"SYN {ordered.Any(x=>(x.Flags&2)!=0)} · ответ с данными {first>=0} · ACK наблюдаемого ответа {ack>=0} · RST {(reset<0?"не виден":side(ordered[reset]))} · Drop {(drop<0?"не виден":"reason="+ordered[drop].Reason)}"
+        };
+        if(first>=0)lines.Add($"Первый видимый ответ SEQ [{segment.Seq},{end}) LEN={segment.Length}. Повторы с тем же диапазоном возможны.");
+        else lines.Add("Нет сопоставленного ответа. ACK данных оценить нельзя.");
+        var ids=ordered.Where(x=>Same(x)||Alert(x)).Select(x=>x.Component)
+            .Concat(ack>=0?new[]{ordered[ack].Component}:Array.Empty<uint>()).Distinct().ToArray();
+        foreach(var id in ids.Take(8))lines.Add($"C{id}={names.GetValueOrDefault(id,"имя недоступно")}");
+        var indexes=Enumerable.Range(0,ordered.Length).Where(i=>Same(ordered[i])||Alert(ordered[i])||i==ack).ToArray();
+        var keep=new[]{first,ack,reset,drop}.Where(i=>i>=0).Concat(indexes).Distinct().Take(15).OrderBy(i=>i);
+        var events=new List<string>();
+        foreach(var i in keep)
+        {
+            var s=ordered[i];
+            string a=(s.Flags&16)!=0?s.Ack.ToString():"-";
+            events.Add($"{s.Time:HH:mm:ss.fffffff}Z C{s.Component}/{s.Edge} G{s.Group} {side(s)} SEQ={s.Seq} LEN={s.Length} ACK={a} RST={(s.Flags&4)!=0} reason={s.Reason} location={s.Location}");
+        }
+        // Keep space for the pipe envelope and preserve the first ACK, reset and drop.
+        var result=string.Join("\n",lines.Concat(events));
+        while(JsonSerializer.SerializeToUtf8Bytes(result).Length>6700)
+        {
+            if(lines.Count>3)lines.RemoveAt(lines.Count-1);
+            else if(events.Count>0)events.RemoveAt(events.Count-1);
+            else break;
+            result=string.Join("\n",lines.Concat(events));
+        }
+        if(lines.Count<3+ids.Length || events.Count<indexes.Length)result+="\nСводка ограничена по объёму.";
+        return result;
+    }
 }

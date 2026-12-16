@@ -1,15 +1,34 @@
-name: PktMon component schema (isolated CI only)
+name: ПОМОГАТОР VPN 0.4.8 · PktMon tests only
+
 on:
   push:
     branches: [test/v0.4.8-pktmon-segment]
 permissions:
   contents: read
+
 jobs:
-  schema:
+  build-test:
+    # Diagnostic jobs use the same test repository.
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
-      - shell: pwsh
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: windows/vpn/scripts/Build-TunXray.ps1
+      - name: Install stock Xray and build and test the TUN core
+        shell: pwsh
+        run: ./windows/vpn/scripts/Get-Xray.ps1 -Destination "$env:RUNNER_TEMP/pomogator-xray"
+      - name: Capture a successful Windows Wintun flow on an isolated fixture
+        shell: pwsh
         run: |
-          $doc=(pktmon list --json | Out-String)
-          Write-Host ('SCHEMA '+($doc -replace '\s+',' ').Substring(0,[Math]::Min(750,($doc -replace '\s+',' ').Length)))
-          pktmon list --all --include-hidden | Select-Object -First 12
+          $env:POMOGATOR_TEST_TUN_XRAY = Join-Path $env:RUNNER_TEMP 'pomogator-xray/xray-tun.exe'
+          Copy-Item "$env:RUNNER_TEMP/pomogator-xray/wintun.dll" "$env:RUNNER_TEMP/wintun.dll"
+          $env:POMOGATOR_TEST_TUN = '1'
+          dotnet run --project windows/vpn/tests/Tests.csproj -c Release
+      - name: Compile the diagnostic client without packaging
+        run: dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release

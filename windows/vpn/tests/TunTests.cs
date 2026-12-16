@@ -470,6 +470,7 @@ internal static partial class NativeTunTests
                     await Task.Delay(250,timeLimit.Token);
                     var packet=pairedWatch!.Finish(sourcePort);
                     Console.WriteLine("MONITOR calibration "+packet);
+                    Require(packet.Contains("SEQ [") && packet.Contains("из Windows SEQ=") && !packet.Contains("имя недоступно"), "Segment metadata or component name unavailable");
                     Require(packet.Contains("ответ с данными True") && packet.Contains("ответа True"),"PktMon did not confirm the Wintun reply and ACK");
                     var stages=crashDiagnostic.TakeEvents().SingleOrDefault(e=>e.StartsWith($"FLOW/{sourcePort}/"));
                     Require(received && sourcePort>0 && stages!=null &&
