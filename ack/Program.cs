@@ -3,12 +3,6 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.IO;
 namespace Pomogator.Vpn;
-class Endpoint {internal static string Address="",Tunnel="";}
-partial class TcpEvidence{
-    internal record Sample(DateTime? Time,uint Component,ulong Group,uint Edge,bool Back,uint Seq,uint Ack,byte Flags,int Length,uint Reason,uint Location);
-    List<Sample> samples=new();
-    public string Report(int port)=>"";
-}
 class Program{
     static int Main(){
         var x=new Capture(Guid.NewGuid().ToString("N"));Directory.CreateDirectory(x.Dir);

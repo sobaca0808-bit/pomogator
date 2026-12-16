@@ -67,9 +67,9 @@ internal class Capture(string id){
         if(!Empty(filters))throw new IOException();
         stage="фильтр PktMon";
         fDone=false;
-        Pm("filter","add",Tag,"-i","1.1.1.1","-t","TCP","-p","443",port.ToString());
+        Pm("filter","add",Tag,"-i","1.1.1.1","-t","TCP","-p","443");
         string own=Filters();
-        if(!Only(own))throw new IOException();
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")Console.WriteLine(own);if(!Only(own))throw new IOException();
         File.WriteAllText(Path.Combine(Dir,"owner.txt"),own);
         stage="старт PktMon";
         pDone=false;
