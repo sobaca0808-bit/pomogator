@@ -38,6 +38,7 @@ jobs:
              try{
                for(int i=0;i<buf.Length;i++){
                  var p=buf[i]=Marshal.AllocHGlobal(8320);
+                 Marshal.Copy(new byte[8320],0,p,8320);
                  Marshal.WriteInt32(p,0,8320); Marshal.WriteInt32(p,112,4224); Marshal.WriteInt32(p,116,128);
                  Marshal.WriteInt16(p,4224,0); Marshal.WriteInt16(p,128,0);
                }
