@@ -132,13 +132,14 @@ class Program {
   string session=Guid.Parse(nic!.Id).ToString("N");
   Log($"TUN_READY {label} session={session} IF={idx} probe={probe.Id}");
   probe.StandardInput.WriteLine($"{nic.Id} {idx} {gui.Id} {mode}");probe.StandardInput.Flush();
-  await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(35));
+  await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(75));
   string lines=await output.WaitAsync(TimeSpan.FromSeconds(5));
-  foreach(var l in lines.Split('\n').Select(x=>x.TrimEnd()).Where(l=>Regex.IsMatch(l,@"^(OWNER |CONNECTED |READ |PROBE_READ_ERROR |ERROR |VALIDATION )")))Log("PROBE "+l);
-  if(!lines.Contains($"OWNER pid={gui.Id} ")||!lines.Contains("CONNECTED ")||probe.ExitCode!=2)throw new Exception("independent probe did not connect and fail");
-  // No UI disconnect. Wait for the client's automatic rollback and UI completion.
+  foreach(var l in lines.Split('\n').Select(x=>x.TrimEnd()).Where(l=>Regex.IsMatch(l,@"^(OWNER |CONNECTING |CONNECTED |READ |PROBE_READ_ERROR |ERROR |VALIDATION )")))Log("PROBE "+l);
+  // No UI disconnect. Even if the probe failed for unrelated reasons, wait
+  // for automatic rollback before evaluating the probe and uploading evidence.
   Wait(()=>Tun()==null&&Route()==BaseIndex&&!File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"))&&Id("Connect")?.Current.IsEnabled==true,"automatic rollback",95000);
   string journal=Journal();
+  if(!lines.Contains($"OWNER pid={gui.Id} ")||!lines.Contains("CONNECTED ")||probe.ExitCode!=2){Log($"PROBE_SETUP_FAILURE {label} exit={probe.ExitCode}");throw new Exception("independent probe did not connect and fail");}
   string[] close=journal.Split('\n').Where(x=>x.Contains("TUN_ROLLBACK_PIPE_CLOSE_BEGIN ")).ToArray();
   string[] read=lines.Split('\n').Where(x=>x.StartsWith("PROBE_READ_ERROR ")).ToArray();
   Log($"AUTO_ROLLBACK {label} marker_count={close.Length} read_error_count={read.Length}");

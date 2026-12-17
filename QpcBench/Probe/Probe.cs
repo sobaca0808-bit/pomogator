@@ -33,7 +33,7 @@ class Probe {
   string stage="route";
   try{
    Verify();
-   using var timeout=new CancellationTokenSource(19000);
+   using var timeout=new CancellationTokenSource(65000);
    Console.WriteLine($"HANDLER {DateTime.UtcNow:O}");
    using var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false,ConnectTimeout=TimeSpan.FromSeconds(18)};
    handler.ConnectCallback=(ctx,ct)=>{

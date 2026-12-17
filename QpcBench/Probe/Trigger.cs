@@ -3,13 +3,13 @@ using System.Net;
 using System.Diagnostics;
 static class Trigger {
  [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(IntPtr buffer, ref int length,bool sort,int family,int type,uint reserved);
- // Wait for the stock process to own the target tuple. No interaction with the socket.
+ // Wait for the client process to own the target tuple. A synthetic stalled control check may precede it. No interaction with the socket.
  public static void WaitFor(int pid){
   var p=Marshal.AllocHGlobal(1048576);
   try{
    var timer=Stopwatch.StartNew();
    int addr=BitConverter.ToInt32(IPAddress.Parse("198.18.240.1").GetAddressBytes());
-   while(timer.ElapsedMilliseconds<12000){
+   while(timer.ElapsedMilliseconds<45000){
     int length=1048576;
     if(GetExtendedTcpTable(p,ref length,false,2,5,0)!=0)throw new IOException();
     var seen=DateTime.UtcNow;
