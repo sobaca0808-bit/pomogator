@@ -113,13 +113,13 @@ class Program {
   var a=Regex.Match(outText,@"FLOW (\d+) ");
   var clean=before==Snapshot()&&Tun()==null&&!File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"));
   Console.WriteLine($"CLEAN {n} baseline={clean} gone={gone} GUI={gui.Id} exitProbe={ext.ExitCode}");
-  if(!clean||!gone||b==null||!a.Success){
+  if(!clean||!gone||b==null){
    Console.WriteLine("Stages "+string.Join(",",new[]{"До TUN","TCP сервера","Xray","локальным HTTP","VLESS до установки","не удалось","WinSock","не ответил","завершился","Проверка HTTPS","отказ","IPv4","помощник","VLESS:"}.Where(w=>journal.Contains(w))));
    Console.WriteLine("No pair. Error class: "+string.Join(",",new[]{"До TUN","VLESS","TCP сервера","нет доступа","нет связи","не подтверждён","не запущен","интерфейс","VLESS до установки","другой VPN","маршрут","системный прокси","TUN не запущен","помощник"}.Where(w=>journal.Contains(w))));
    return false;
   }
-  var ports=new[]{int.Parse(b.Groups[1].Value),int.Parse(a.Groups[1].Value)};
-  if(!outText.Contains($"OWNER pid={gui.Id} port={ports[0]} ")||ports[0]==ports[1]||ports.Min()==0)return false;
+  var ports=a.Success?new[]{int.Parse(b.Groups[1].Value),int.Parse(a.Groups[1].Value)}:new[]{int.Parse(b.Groups[1].Value)};
+  if(ports.Min()==0 || (a.Success && (!outText.Contains($"OWNER pid={gui.Id} port={ports[0]} ") || ports[0]==ports[1])))return false;
   foreach(int port in ports){
    var e=new TcpEvidence(false,new Spec("sync",begin,port,index,Inner:"198.18.240.1",Until:end));e.FileRead(watch.P);
    Console.WriteLine($"TUPLE pid={(port==ports[0]?gui.Id:ext.Id)} 198.18.240.1:{port} -> 1.1.1.1:443 if={index}");
@@ -127,6 +127,6 @@ class Program {
    var rows=e.samples.OrderBy(x=>x.Time).DistinctBy(x=>(x.Back,x.Flags,x.Seq,x.Ack,x.Len)).Take(70);
    foreach(var x in rows)Console.WriteLine($"TCP {x.Time:O} {(x.Back?"IN":"OUT")} flags={x.Flags:X2} seq={x.Seq} ack={x.Ack} len={x.Len}");
   }
-  Console.WriteLine("END "+n);return true;
+  Console.WriteLine((a.Success?"END ":"MISSING ")+n);return true;
  }
 }

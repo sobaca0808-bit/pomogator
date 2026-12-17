@@ -38,7 +38,10 @@ class Probe {
      sock.SetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31,IPAddress.HostToNetworkOrder(index));
      sock.Bind(new IPEndPoint(src,0));
      port=((IPEndPoint)sock.LocalEndPoint!).Port;
-     stage="owner";Trigger.WaitFor(int.Parse(a[2]));Verify();timeout.CancelAfter(6000);stage="connect";
+     stage="owner";Trigger.WaitFor(int.Parse(a[2]));
+     // Socket already bound to the verified address and IP_UNICAST_IF. Check the route again immediately.
+     if(GetBestInterface(0x01010101,out var bestNow)!=0||bestNow!=index)throw new IOException();
+     timeout.CancelAfter(6000);stage="connect";
      Console.WriteLine($"FLOW {port} {start:O} pid={Environment.ProcessId} {src}:{port} -> {dst}:443 if={index} UTC={DateTime.UtcNow:O}");
      await sock.ConnectAsync(dst,443,ct);Console.WriteLine($"CONNECTED {port} {DateTime.UtcNow:O}");
      Verify();

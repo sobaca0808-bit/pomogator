@@ -21,7 +21,8 @@ static class Trigger {
      Console.WriteLine($"OWNER pid={pid} port={(ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(p,j+8))} state={state} seen={seen:O}");
      return;
     }
-    Thread.Sleep(1);
+    if(timer.ElapsedMilliseconds<350||timer.ElapsedMilliseconds>3000)Thread.Sleep(1);
+    else {var tick=Stopwatch.GetTimestamp();while(Stopwatch.GetElapsedTime(tick).TotalMilliseconds<0.7)Thread.Yield();}
    }
    throw new TimeoutException();
   }finally{Marshal.FreeHGlobal(p);}
