@@ -1,7 +1,7 @@
-name: Wintun observer only
+name: External TUN socket probe
 on:
   push:
-    branches: [test/ack-tun-observer]
+    branches: [test/ack-tun-independent]
 permissions:
   contents: read
   actions: read
@@ -37,6 +37,12 @@ jobs:
           Copy-Item obs/*.cs $t
           Set-Content "$t/Program.cs" '// Only Bench.cs runs'
           $l=Get-Content "$t/TunTests.cs"
-          $new=$l[0..157]+@('var crashDiagnostic=new TunEngineDiagnostic();')+$l[437]+@('control:control,peer:uplinkAddress);')+$l[440..463]+(Get-Content obs/Flow.inc)+$l[509..($l.Length-1)]
-          Set-Content "$t/TunTests.cs" $new
+          if((Get-FileHash kit/PomogatorVpn.dll).Hash -ne 'cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'){throw 'client'}
+          if((Get-FileHash kit/Core.dll).Hash -ne '36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'){throw 'Core'}
+          (Get-Content "$t/Tests.csproj") -replace '<ProjectReference .*','<Reference Include="Core"><HintPath>../../../../kit/Core.dll</HintPath></Reference>' | Set-Content "$t/Tests.csproj"
+          $new=$l[0..129]+$l[149..152]+$l[156..157]+@('var crashDiagnostic=new TunEngineDiagnostic();')+$l[437]+@('control:control,peer:uplinkAddress);')+$l[440..451]+(Get-Content obs/Flow.inc)+$l[509..($l.Length-1)]
+          $new -replace 'webTarget \}, port = httpPort.ToString\(\)','webTarget }, port = "443"' -replace 'webTarget, httpPort\);','webTarget, 443);' | Set-Content "$t/TunTests.cs"
+          dotnet build obs/Probe -c Release -o utility
+          if($LASTEXITCODE){throw 'probe'}
+          $env:EXTERNAL_PROBE="$pwd/utility/Probe.exe"
           dotnet run --project "$t/Tests.csproj" -c Release -- "$pwd/kit/xray-tun.exe"

@@ -1,26 +1,52 @@
-                var watch=Capture.Begin(webTarget,httpPort);
-                var start=DateTime.UtcNow;
-                DateTime first=default;
-                string status="unknown";
-                using(watch){
-                    using var http=TunWindows.Http(fixtureId,(_,candidate,_,errors)=>
-                        candidate?.GetCertHashString()==certificate.Thumbprint &&
-                        (errors&SslPolicyErrors.RemoteCertificateNameMismatch)==0,
-                        requiredHost:tlsHost,pinnedAddress:web,
-                        connected:p=>{sourcePort=p;Console.WriteLine($"CONNECT UTC {DateTime.UtcNow:O} port {p} destination {webTarget}:{httpPort} Wintun IF {active.Index}");},
-                        received:()=>{if(!received)first=DateTime.UtcNow;received=true;},readStatus:v=>status=v);
-                    using var reply=await http.PostAsync(endpoint,new ByteArrayContent(requestBody),timeLimit.Token);
-                    var body=await reply.Content.ReadAsByteArrayAsync(timeLimit.Token);
-                    Require(reply.StatusCode==HttpStatusCode.OK&&body.SequenceEqual(responseBody)&&received,"HTTPS mismatch");
-                    Console.WriteLine($"READ first UTC {first:O} port {sourcePort} last={status} HTTP 200 verified {body.Length} bytes UTC {DateTime.UtcNow:O}");
-                    await tcp;
-                    await Task.Delay(400);
+                // The test peer forwards ciphertext only. End-to-end public TLS validation remains with each client.
+                async Task Relay(){
+                    using var incoming=await httpDestination.AcceptTcpClientAsync(timeLimit.Token);
+                    using var upstreamWeb=new TcpClient(AddressFamily.InterNetwork);
+                    await upstreamWeb.ConnectAsync("cloudflare-dns.com",443,timeLimit.Token);
+                    Console.WriteLine("PEER accepted TLS stream via VLESS");
+                    var a=incoming.GetStream(); var b=upstreamWeb.GetStream();
+                    await Task.WhenAny(a.CopyToAsync(b,timeLimit.Token), b.CopyToAsync(a,timeLimit.Token));
                 }
-                var e=new AckReadOffline.TcpEvidence(false,new AckReadOffline.Spec("bench",start,sourcePort,active.Index,webTarget,httpPort,TunConfig.Address,DateTime.UtcNow));
-                e.FileRead(watch.P);
-                Console.WriteLine(e.Describe());
-                Require(e.ack!=null&&e.seg!=null&&e.seg.Time<=first&&e.complete,"Inner ACK evidence missing");
-                Console.WriteLine("PASS inner Wintun tuple + first read + TLS + body");
+                var dll=System.Reflection.Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(executable)!,"PomogatorVpn.dll"));
+                const System.Reflection.BindingFlags f=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+                var method=dll.GetType("Pomogator.Vpn.TunConnectivity",true)!.GetMethod("PinnedHttps",f)!;
+                var make=dll.GetType("Pomogator.Vpn.TunWindows",true)!.GetMethod("Http",f)!;
+                int builtin=0;
+                Func<RemoteCertificateValidationCallback,HttpClient> open=cb=>(HttpClient)make.Invoke(null,new object?[]{fixtureId,cb,"cloudflare-dns.com",web,(Action<int>)(p=>builtin=p),(Action)(()=>{}),(Action<string>)(v=>Console.WriteLine($"BUILTIN port={builtin} read={v}"))})!;
+                var relay=Relay();
+                var test=(Task)method.Invoke(null,new object[]{open,timeLimit.Token,"cloudflare-dns.com"})!;
+                await test;
+                var result=test.GetType().GetProperty("Result")!.GetValue(test);
+                Console.WriteLine($"BUILTIN HTTPS port={builtin} {result}");
+                if(relay.IsFaulted)Console.WriteLine("RELAY ERROR "+relay.Exception!.GetBaseException().GetType().Name);
+                var watch=Capture.Begin(webTarget,443);
+                string[] lines;
+                int code;
+                var start=DateTime.UtcNow;
+                using(watch){
+                    var outside=Relay();
+                    var psi=new ProcessStartInfo(Environment.GetEnvironmentVariable("EXTERNAL_PROBE")!){RedirectStandardOutput=true,UseShellExecute=false};
+                    psi.ArgumentList.Add(TunConfig.AdapterId(fixtureId).ToString());
+                    psi.ArgumentList.Add(active.Index.ToString());
+                    using var childProbe=Process.Start(psi)!;
+                    var output=childProbe.StandardOutput.ReadToEndAsync();
+                    await childProbe.WaitForExitAsync(timeLimit.Token);
+                    code=childProbe.ExitCode;
+                    lines=(await output).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+                    foreach(var line in lines)Console.WriteLine("EXTERNAL "+line);
+                    if(outside.IsFaulted)Console.WriteLine("RELAY ERROR "+outside.Exception!.GetBaseException().GetType().Name);
+                    await Task.Delay(350);
+                }
+                var flow=lines.Single(s=>s.StartsWith("FLOW ")).Split(' ');
+                var p=int.Parse(flow[1]);
+                var begin=DateTimeOffset.Parse(flow[2]).UtcDateTime;
+                Require(begin>=start&&p!=builtin,"wrong tuple");
+                var e=new AckReadOffline.TcpEvidence(false,new AckReadOffline.Spec("external",begin,p,active.Index,webTarget,443,TunConfig.Address,DateTime.UtcNow));
+                e.FileRead(watch.P);Console.WriteLine(e.Describe());
+                Require(code==0&&e.ack!=null&&e.seg!=null&&e.complete,"external control failure");
+                var first=DateTimeOffset.Parse(lines.Single(s=>s.StartsWith($"READ {p} ")).Split(' ')[2]).UtcDateTime;
+                Require(e.seg!.Time<=first,"read mismatch");
+                Console.WriteLine("PASS independent process + internal tuple + ACK + first read + TLS + HTTP");
             }
             crashed.RequestGracefulStop(console.Signal);
         }
