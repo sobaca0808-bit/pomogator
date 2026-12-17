@@ -27,7 +27,7 @@ class Probe {
   string stage="route";
   try{
    Verify();
-   using var timeout=new CancellationTokenSource(15000);
+   using var timeout=new CancellationTokenSource(6000);
    using var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false};
    handler.ConnectCallback=async(ctx,ct)=>{
     if(Interlocked.Increment(ref calls)!=1||ctx.DnsEndPoint.Host!="cloudflare-dns.com"||ctx.DnsEndPoint.Port!=443)throw new IOException();
