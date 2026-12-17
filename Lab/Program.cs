@@ -67,9 +67,9 @@ class Program {
   radio.Select();Wait(()=>radio.Current.IsSelected,"selection");
   ((ExpandCollapsePattern)Id("DiagnosticsPanel")!.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
   Wait(()=>Id("LogBox")!=null,"journal");
-  Negative.Tests();
+  // Native trace experiment only. Prior 004 build/negative suite remains untouched.
   bool pass=true;
-  foreach(string n in new[]{"cancel","normal","denied","dead","absent"}){
+  foreach(string n in new[]{"normal","denied"}){
    if(!radio.Current.IsSelected||Tun()!=null||Route()!=BaseIndex)throw new Exception("not clean");
    if(!await Cycle(gui,n))pass=false;
   }
@@ -82,18 +82,21 @@ class Program {
   string settings=SettingsSnapshot();
   var filters=Capture.Pm("filter","list");
   Peer.Deny=mode=="denied";
+  using var native=new NativeRollback(mode);
   var file=Path.GetFullPath("package/Observer.exe");
   using var job=Process.Start(new ProcessStartInfo(file){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8})!;
   var armed=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
   var collect=Task.Run(async()=>{
     while(await job.StandardOutput.ReadLineAsync() is string line){
       if(line.StartsWith("ARMED ")){armed.TrySetResult(int.Parse(Regex.Match(line,@"Probe PID=(\d+)").Groups[1].Value));}
+      if(line.StartsWith("ROUTE_READY ")&&uint.TryParse(Regex.Match(line,@"IF=(\d+)").Groups[1].Value,out var ix))native.SetIndex(ix);
       if(!Regex.IsMatch(line,@"^\d\d:"))Console.WriteLine(line);
     }
     armed.TrySetResult(-1);
   });
   int probe=await armed.Task.WaitAsync(TimeSpan.FromSeconds(35));if(probe<0)throw new IOException("not armed");
   if(before!=Snapshot())throw new Exception("observer changed baseline");
+  native.Start();
   if(mode=="cancel")job.StandardInput.WriteLine("cancel");
   else if(mode!="absent"){
     if(mode=="dead"){
@@ -106,6 +109,7 @@ class Program {
   }
   await job.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(155));await collect;
   string report=File.ReadAllText(Directory.GetFiles("package/RESULTS","TUN-*.txt").OrderBy(File.GetLastWriteTimeUtc).Last());
+  native.Analyze(gui.Id,probe,report);
   if(before!=Snapshot()||settings!=SettingsSnapshot()||filters!=Capture.Pm("filter","list")||Tun()!=null||File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"))||!report.Contains("STOP_OK"))throw new Exception("cleanup");
   if(Regex.IsMatch(report,@"(?i)vless://|https?://|Synthetic|privatekey|[a-z]:\|[0-9a-f]{8}-[0-9a-f]{4}-"))throw new Exception("privacy");
   File.Copy(Directory.GetFiles("package/RESULTS","TUN-*.txt").OrderBy(File.GetLastWriteTimeUtc).Last(),"evidence/"+mode+".txt");

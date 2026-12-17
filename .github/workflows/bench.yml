@@ -1,7 +1,7 @@
-name: 004 Standalone observer on stock 048
+name: 005 Native rollback boundaries on stock 048
 on:
   push:
-    branches: [test/004-real-pc-observer]
+    branches: [test/005-rollback-timing]
 permissions:
   contents: read
   actions: read
@@ -46,26 +46,15 @@ jobs:
           ./lab/Lab.exe
           if($LASTEXITCODE){throw 'incomplete'}
           if((Get-FileHash package/Observer.exe).Hash -ne $before){throw 'binary changed'}
-          Write-Host "EXE SHA256 $before"
-          New-Item -ItemType Directory -Path release,release/RESULTS
-          Copy-Item package/Observer.exe,package/START.cmd,package/README.txt,package/commit.txt release
-          Copy-Item package/RESULTS/README.txt release/RESULTS
-          Copy-Item evidence release/Windows-CI -Recurse
-          Compress-Archive release/* Observer-004-win-x64.zip
-          $hash=(Get-FileHash Observer-004-win-x64.zip).Hash.ToLowerInvariant()
-          Write-Host "ZIP SHA256 $hash"
-          Set-Content -Encoding ascii Observer-004-SHA256.txt "$hash  Observer-004-win-x64.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Observer-004-tested
-          path: |
-            Observer-004-win-x64.zip
-            Observer-004-SHA256.txt
-          compression-level: 0
-          if-no-files-found: error
+          Write-Host "UNCHANGED observer sha256 $before"
+          if((Get-FileHash kit/PomogatorVpn.exe).Hash -ne '8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'){throw 'stock changed'}
+          if((Get-FileHash kit/PomogatorVpn.dll).Hash -ne 'cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'){throw 'stock changed'}
+          if((Get-FileHash kit/Core.dll).Hash -ne '36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'){throw 'stock changed'}
+          if((Get-FileHash kit/xray-tun.exe).Hash -ne '7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'){throw 'stock changed'}
+          Write-Host "STOCK HASHES UNCHANGED"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Observer-004-CI-evidence
+          name: SM005-rollback-native-evidence
           path: evidence/*.txt
           if-no-files-found: warn
