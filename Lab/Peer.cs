@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 
 internal static class Peer{
  public static readonly string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PomogatorVpn");
+ public static volatile bool Deny;public static int Drops;
  static IPAddress? resolved;
  static X509Certificate2 cert=null!;
  static TcpListener Listen(){var l=new TcpListener(IPAddress.Loopback,0);l.Start();return l;}
@@ -26,6 +27,7 @@ internal static class Peer{
      try{
       var stream=c.GetStream();
       if(!decoy && Program.Route()!=Program.BaseIndex){
+        if(Deny){Interlocked.Increment(ref Drops);c.Client.LingerState=new LingerOption(true,0);return;}
         Console.WriteLine($"TEST TLS negative {DateTime.UtcNow:O}");
       }else if(!decoy){
         using var remote=new TcpClient(AddressFamily.InterNetwork);

@@ -1,19 +1,13 @@
-name: 003 Stock TUN and timed TLS writes
+name: 004 Standalone observer on stock 048
 on:
   push:
-    branches: [test/003-tls-sync]
+    branches: [test/004-real-pc-observer]
 permissions:
   contents: read
   actions: read
 jobs:
   bench:
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        series: [compare, gated]
-    env:
-      SERIES: ${{ matrix.series }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -40,9 +34,28 @@ jobs:
           if((Get-FileHash kit/xray.exe).Hash -ne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'){throw 'Xray'}
           go build -o fixture.exe obs/fixture.go
           if($LASTEXITCODE){throw "TLS fixture"}
-          dotnet build obs/Probe -c Release -o utility
-          if($LASTEXITCODE){throw 'probe'}
+          dotnet publish obs/Field -r win-x64 -c Release --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o package
+          if($LASTEXITCODE){throw 'observer'}
+          mkdir evidence,package/RESULTS
+          Copy-Item obs/Field/START.cmd,obs/Field/README.txt package
+          Set-Content package/commit.txt $env:GITHUB_SHA
+          Set-Content package/RESULTS/README.txt "Только TUN-004-*.txt после проверки. Не передавайте ETL."
+          $before=(Get-FileHash package/Observer.exe).Hash
           dotnet build obs/Lab -c Release -o lab
           if($LASTEXITCODE){throw 'lab'}
           ./lab/Lab.exe
           if($LASTEXITCODE){throw 'incomplete'}
+          if((Get-FileHash package/Observer.exe).Hash -ne $before){throw 'binary changed'}
+          Write-Host "EXE SHA256 $before"
+          New-Item -ItemType Directory -Path release,release/RESULTS
+          Copy-Item package/Observer.exe,package/START.cmd,package/README.txt,package/commit.txt release
+          Copy-Item package/RESULTS/README.txt release/RESULTS
+          Copy-Item evidence release/Windows-CI -Recurse
+          Compress-Archive release/* Observer-004-win-x64.zip
+          Write-Host "ZIP SHA256 $((Get-FileHash Observer-004-win-x64.zip).Hash)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Observer-004-tested
+          path: Observer-004-win-x64.zip
+          compression-level: 0
+          if-no-files-found: error
