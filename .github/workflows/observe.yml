@@ -1,0 +1,42 @@
+name: Wintun observer only
+on:
+  push:
+    branches: [test/ack-tun-observer]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: obs
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: pinned
+          ref: 4af6016af241c89ae12ca1e2a29bc5e6d3aad202
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49759924178
+          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
+          path: kit
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - shell: pwsh
+        run: |
+          if((Get-FileHash kit/xray-tun.exe).Hash -ne '7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'){throw 'engine'}
+          if((Get-FileHash kit/wintun.dll).Hash -ne 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'){throw 'wintun'}
+          Copy-Item kit/wintun.dll $env:RUNNER_TEMP
+          $t='pinned/windows/vpn/tests'
+          Copy-Item obs/*.cs $t
+          Set-Content "$t/Program.cs" '// Only Bench.cs runs'
+          $l=Get-Content "$t/TunTests.cs"
+          $new=$l[0..157]+@('var crashDiagnostic=new TunEngineDiagnostic();')+$l[437]+@('control:control,peer:uplinkAddress);')+$l[440..463]+(Get-Content obs/Flow.inc)+$l[509..($l.Length-1)]
+          Set-Content "$t/TunTests.cs" $new
+          dotnet run --project "$t/Tests.csproj" -c Release -- "$pwd/kit/xray-tun.exe"

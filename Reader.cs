@@ -5,7 +5,7 @@ using System.Xml.Linq;
 using System.Text;
 namespace AckReadOffline;
 
-internal sealed record Spec(string Id,DateTime Start,int Port,int Adapter);
+internal sealed record Spec(string Id,DateTime Start,int Port,int Adapter,string Remote="1.1.1.1",int Target=443,string? Inner=null,DateTime? Until=null);
 internal sealed record Row(string Provider,DateTime? Time,Func<string> Xml);
 internal sealed partial class TcpEvidence(bool nd,Spec spec)
 {
@@ -22,6 +22,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
     bool overflow;
     readonly List<string> failures=new();
     void Record(string addr,bool back,uint seq,uint ack,byte flags,int len,DateTime ts){
+        if(spec.Inner!=null && addr!=spec.Inner)return;
         if(samples.Count>=50000){overflow=true;return;}
         samples.Add(new(addr,back,seq,ack,flags,len,ts));
     }
@@ -57,7 +58,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
         catch(UnauthorizedAccessException e){Fault(e);error="Нет доступа к файлу";}
         catch(Exception e){Fault(e);error="Не удалось открыть или завершить чтение";}
     }
-    bool Within(DateTime? t)=>t.HasValue && t.Value>=spec.Start && t.Value<=spec.Start.AddSeconds(10);
+    bool Within(DateTime? t)=>t.HasValue && t.Value>=spec.Start && t.Value<=(spec.Until??spec.Start.AddSeconds(10));
     internal void Read(Func<Row?> next){
         var timer=Stopwatch.StartNew();
         while(true){
@@ -88,7 +89,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
                     uint.TryParse(fields.GetValueOrDefault("MiniportIfIndex"),out uint idx);
                     if(idx!=spec.Adapter){badIf++;continue;}
                     Ndis(b,spec.Port,idx,row.Time!.Value);
-                }else Accept(b,"1.1.1.1",443,spec.Port,0,0,0,row.Time!.Value);
+                }else Accept(b,spec.Remote,spec.Target,spec.Port,0,0,0,row.Time!.Value);
             }catch(Exception ex){Fault(ex);}
         }
     }
@@ -104,7 +105,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
         else s.AppendLine($"Формат неизвестен или заголовок неполный · {unparsed}");
         if(overflow)s.AppendLine("Лимит сопоставления 50 000 наблюдений");
         s.AppendLine($"По цели и портам · вход {samples.Count(x=>x.Back)} · выход {samples.Count(x=>!x.Back)}");
-        if(!complete||bad!=0||overflow){s.AppendLine("Чтение неполное или с ошибками. ACK не оценён.");return s.ToString();}
+        if(!complete||bad!=0||overflow||limited){s.AppendLine("чтение неполное · RST не оценён");s.AppendLine("Чтение неполное или с ошибками. ACK не оценён.");return s.ToString();}
         if(providers==0||inWindow==0||frames==0){
             s.AppendLine(providers==0?"События поставщика отсутствуют":inWindow==0?"Не совпало окно времени":"В окне нет нужного поля с кадром");return s.ToString();
         }
@@ -112,10 +113,12 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
         if(locals.Length!=1){s.AppendLine("Нет однозначного соединения, ACK не оценён");return s.ToString();}
         local=locals[0];
         var ordered=samples.OrderBy(x=>x.Time).ToArray();
+        var reset=ordered.FirstOrDefault(x=>(x.Flags&4)!=0);
+        s.AppendLine(reset==null?"RST не наблюдался":$"RST виден · UTC {reset.Time:O} · {(reset.Back?"к Windows":"от Windows")}");
         seg=ordered.FirstOrDefault(x=>x.Back && x.Len>0 && (x.Flags&6)==0);
         if(seg==null){s.AppendLine("Ответ с данными не найден. ACK не оценён.");return s.ToString();}
         uint end=unchecked(seg.Seq+(uint)seg.Len);
-        ack=ordered.FirstOrDefault(x=>!x.Back && x.Time>seg.Time && (x.Flags&22)==16 && unchecked((int)(x.Ack-end))>=0);
+        ack=ordered.FirstOrDefault(x=>!x.Back && x.Time>seg.Time && (reset==null||x.Time<reset.Time) && (x.Flags&22)==16 && unchecked((int)(x.Ack-end))>=0);
         s.AppendLine($"Первый ответ UTC {seg.Time:HH:mm:ss.fffffff} · SEQ [{seg.Seq},{end}) · LEN {seg.Len}");
         s.AppendLine(ack==null?"Покрывающий ACK не найден":$"ACK {ack.Ack} · UTC {ack.Time:HH:mm:ss.fffffff} · покрытие да");
         return s.ToString();

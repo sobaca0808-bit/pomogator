@@ -33,8 +33,8 @@ internal record Session(string Name,string Path,uint Events,uint FileLost,uint L
         }finally{foreach(var p in buf)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
     }
 }
-internal class Capture(string id){
-    public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AckCheckControl","Traces");
+internal class Capture(string id):IDisposable{
+    public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TunObserverLab","Traces");
     public string Dir=>Path.Combine(Root,id);
     public string P=>Path.Combine(Dir,"p.etl");
     public string N=>Path.Combine(Dir,"n.etl");
@@ -58,7 +58,7 @@ internal class Capture(string id){
     public bool pDone=true,nDone=true,fDone=true;
     static string Filters()=>Pm("filter","list");
     static bool Empty(string s)=>s.Length is >0 and <181 && !s.Any(char.IsDigit);
-    public void StartP(int port){
+    public void StartP(string remote,int port){
         stage="проверка свободных сеансов";
         if(Session.All().Any(x=>Regex.IsMatch(x.Name,"^(PktMon|NetshTrace|NetTrace)$",RegexOptions.IgnoreCase)) ||
            !Empty(Pm("status")) || !Empty(Filters()))throw new IOException();
@@ -67,7 +67,7 @@ internal class Capture(string id){
         if(!Empty(filters))throw new IOException();
         stage="фильтр PktMon";
         fDone=false;
-        Pm("filter","add",Tag,"-i","1.1.1.1","-t","TCP","-p","443");
+        Pm("filter","add",Tag,"-i",remote,"-t","TCP","-p",port.ToString());
         string own=Filters();
         if(!Only(own))throw new IOException();
         File.WriteAllText(Path.Combine(Dir,"owner.txt"),own);
@@ -79,55 +79,23 @@ internal class Capture(string id){
     }
     public bool SameFilter()=>File.ReadAllText(Path.Combine(Dir,"owner.txt"))==Filters();
     bool Only(string value)=>value.Contains(Tag)&&value.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')==1;
-    public void StartN(string guid,bool ppp,bool fail){
-        stage="готовность NDISCAP";
-        string help=Net("show","capturefilterhelp");
-        if(ppp && !help.Contains("CustomMac",StringComparison.OrdinalIgnoreCase))throw new IOException();
-        if(!help.Contains("PacketTruncateBytes",StringComparison.OrdinalIgnoreCase) || !help.Contains("CaptureInterface",StringComparison.OrdinalIgnoreCase))throw new IOException();
-        if(Session.All().Any(x=>Regex.IsMatch(x.Name,"^(NetshTrace|NetTrace)$",RegexOptions.IgnoreCase)))throw new IOException();
-        stage="старт NDISCAP";
-        nDone=false;
-        var opts=new List<string>{"start","capture=yes","persistent=no","report=disabled","correlation=no","maxsize=32","filemode=single",
-            "tracefile="+N,"CaptureInterface="+guid,"PacketTruncateBytes="+(ppp?"62":"64")};
-        if(ppp)opts.AddRange(new[]{"Ethernet.Type=0x8864","CustomMac=UINT8(31,0x06)"});
-        else opts.AddRange(new[]{"Ethernet.Type=IPv4","IPv4.Address=1.1.1.1","Protocol=6"});
-        if(fail)opts.Add("InvalidControlOption=1");
-        Net(opts.ToArray());
-        Thread.Sleep(300);
-        if(Own(N)==null || Own(P)==null || !Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase))throw new IOException();
-    }
-    public static string Counts(){try{return Pm("counters","--json","--zero");}catch{return "";}}
-    bool Stopped(string path){
-        int absent=0;
-        for(int i=0;i<18;i++){
-            Thread.Sleep(125);
-            try{absent=Own(path)==null?absent+1:0;if(absent==2)return true;}catch{absent=0;}
+
+    public void Dispose(){
+        if(!pDone && Own(P)!=null && SameFilter()){
+            Console.WriteLine(Own(P)?.Summary??"ETW loss unmeasured");
+            Pm("stop");
         }
-        return false;
-    }
-    public void Stop(bool rescue=false){
-        void FinishN(){
-            try{
-                if(Own(N)!=null && Net("show","status").Contains(id,StringComparison.OrdinalIgnoreCase)){
-                    try{Run("netsh",12000,"trace","stop");}catch{}
-                }
-                nDone=Stopped(N);
-            }catch{nDone=false;}
+        pDone=Own(P)==null;
+        if(!pDone)throw new IOException("Own session stop unconfirmed");
+        if(!fDone && Only(Filters()) && SameFilter() && Empty(Pm("status"))){
+            Pm("filter","remove",Tag);
+            fDone=!Filters().Contains(Tag);
         }
-        FinishN();
-        try{
-            if(Own(P)!=null)Pm("stop");
-            pDone=Stopped(P);
-        }catch{pDone=false;}
-        if(!nDone)FinishN();
-        try{
-            if(!pDone)return;
-            var now=Filters();
-            if(!now.Contains(Tag)){fDone=true;return;}
-            var owner=Path.Combine(Dir,"owner.txt");
-            if(Only(now)&&File.Exists(owner)&&File.ReadAllText(owner)==now&&Empty(Pm("status"))&&Filters()==now){
-                Pm("filter","remove");fDone=Empty(Filters());
-            }else fDone=false;
-        }catch{fDone=false;}
+        if(!fDone)throw new IOException("Own filter removal unconfirmed");
+    }
+    public static Capture Begin(string host,int port){
+        var c=new Capture(Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(c.Dir);
+        try{c.StartP(host,port);return c;}catch{Console.WriteLine(c.stage);c.Dispose();throw;}
     }
 }
