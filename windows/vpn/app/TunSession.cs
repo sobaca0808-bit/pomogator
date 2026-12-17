@@ -147,9 +147,28 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         return EngineNote;
     }
 
+    // Diagnostic branch only. Warm/capture the clock reference when the session is
+    // created; no formatting, logging, allocation or I/O on the pre-close path.
+    private readonly long rollbackFrequency = Stopwatch.Frequency;
+    private readonly (long Qpc, DateTime Utc) rollbackAnchor = (Stopwatch.GetTimestamp(), DateTime.UtcNow);
+    private long? rollbackPipeCloseQpc;
+    private bool rollbackPipeCloseReturned;
+    internal string? RollbackPipeCloseNote()
+    {
+        if (rollbackPipeCloseQpc is not long qpc) return null;
+        var utc = rollbackAnchor.Utc.AddSeconds((qpc - rollbackAnchor.Qpc) / (double)rollbackFrequency);
+        return FormattableString.Invariant($"TUN_ROLLBACK_PIPE_CLOSE_BEGIN session={TunConfig.AdapterId(Record.Id):N} pid={Environment.ProcessId} qpc={qpc} freq={rollbackFrequency} utc_est={utc:O} close_returned={rollbackPipeCloseReturned}");
+    }
+
     public void Dispose()
     {
-        pipe?.Dispose(); // EOF also stops the helper if the UI process was terminated.
+        if (pipe is { } channel)
+        {
+            // One timestamp at the call boundary, not the later journal publication.
+            rollbackPipeCloseQpc = Stopwatch.GetTimestamp();
+            channel.Dispose(); // EOF also stops the helper if the UI process was terminated.
+            rollbackPipeCloseReturned = true;
+        }
         pipe = null;
         if (helper is { } current)
         {

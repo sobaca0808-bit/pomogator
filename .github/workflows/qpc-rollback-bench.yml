@@ -1,0 +1,71 @@
+name: 006 QPC rollback marker diagnostic bench only
+on:
+  push:
+    branches: [test/006-qpc-rollback]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qpc:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49759924178
+          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
+          path: kit
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Validate stock artifact, build exclusively the experimental DLL and two test programs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $hashes=@{
+            'xray-tun.exe'='7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'
+            'wintun.dll'='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+            'PomogatorVpn.exe'='8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'
+            'PomogatorVpn.dll'='cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'
+            'Core.dll'='36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'
+            'xray.exe'='1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
+          }
+          mkdir evidence
+          foreach($i in $hashes.Keys){
+            if((Get-FileHash "kit/$i").Hash -ne $hashes[$i]){throw "stock $i"}
+          }
+          Copy-Item kit stock -Recurse
+          "STOCK_HASHES_MATCH six files" | Tee-Object -FilePath evidence/build.txt
+          dotnet build src/windows/vpn/app/PomogatorVpn.csproj -c Release -o diag-build
+          if($LASTEXITCODE){throw 'diagnostic client build'}
+          Copy-Item diag-build/PomogatorVpn.dll kit/PomogatorVpn.dll -Force
+          $diag=(Get-FileHash kit/PomogatorVpn.dll).Hash.ToLowerInvariant()
+          if($diag -eq $hashes['PomogatorVpn.dll']){throw 'diagnostic DLL not changed'}
+          "DIAGNOSTIC_DLL_SHA256 $diag" | Tee-Object -Append -FilePath evidence/build.txt
+          foreach($i in $hashes.Keys){if($i -ne 'PomogatorVpn.dll' -and (Get-FileHash "kit/$i").Hash -ne $hashes[$i]){throw "changed $i"}}
+          go build -o fixture.exe src/QpcBench/fixture.go
+          if($LASTEXITCODE){throw 'TLS fixture'}
+          dotnet build src/QpcBench/Probe/Probe.csproj -c Release -o probe
+          if($LASTEXITCODE){throw 'probe'}
+          dotnet build src/QpcBench/Lab/Lab.csproj -c Release -o lab
+          if($LASTEXITCODE){throw 'lab'}
+          ./lab/Lab.exe
+          if($LASTEXITCODE){throw 'incomplete bench'}
+          foreach($i in $hashes.Keys){
+            if((Get-FileHash "stock/$i").Hash -ne $hashes[$i]){throw "stock changed $i"}
+            if($i -ne 'PomogatorVpn.dll' -and (Get-FileHash "kit/$i").Hash -ne $hashes[$i]){throw "dependency changed $i"}
+          }
+          if((Get-FileHash kit/PomogatorVpn.dll).Hash -ne $diag){throw 'diagnostic DLL changed'}
+          "STOCK_AND_ENGINE_UNCHANGED_AFTER_TEST" | Tee-Object -Append -FilePath evidence/build.txt
+      - name: Save diagnostic metadata only (no executable, raw traffic or secrets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SM006-QPC-bench-evidence
+          path: evidence/*.txt
+          if-no-files-found: warn

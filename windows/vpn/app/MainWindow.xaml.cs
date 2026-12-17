@@ -753,6 +753,13 @@ public partial class MainWindow : Window
             AddLog(tunStatus);
             return false;
         }
+        finally
+        {
+            // Only after Dispose/cleanup returned (or threw). Never wait or write a
+            // journal line before closing the live control pipe.
+            try { if (active.RollbackPipeCloseNote() is { } mark) AddLog(mark); }
+            catch { } // Diagnostic output must not change the rollback result.
+        }
     }
 
     private HttpClient NetworkProbeClient() => tun is { } active ? TunWindows.Http(active.Record.Id) : Xray.ThroughProxy(checkPort);
