@@ -13,7 +13,7 @@ class Probe {
  static int calls,port;
  static async Task<int> Main(string[] args){
   if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 5;
-  Console.WriteLine("ARMED"); var a=(Console.ReadLine()??"").Split(); if(a.Length!=2||!Guid.TryParse(a[0],out var id)||!int.TryParse(a[1],out var index)||index<=0)return 5;
+  Console.WriteLine("ARMED"); var a=(Console.ReadLine()??"").Split(); if(a.Length!=3||!Guid.TryParse(a[0],out var id)||!int.TryParse(a[1],out var index)||index<=0)return 5;
   var dst=IPAddress.Parse("1.1.1.1");
   var src=IPAddress.Parse("198.18.240.1");
   void Verify(){
@@ -28,7 +28,7 @@ class Probe {
   string stage="route";
   try{
    Verify();
-   using var timeout=new CancellationTokenSource(6000);
+   using var timeout=new CancellationTokenSource(19000);
    using var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false};
    handler.ConnectCallback=async(ctx,ct)=>{
     if(Interlocked.Increment(ref calls)!=1||ctx.DnsEndPoint.Host!="cloudflare-dns.com"||ctx.DnsEndPoint.Port!=443)throw new IOException();
@@ -38,7 +38,7 @@ class Probe {
      sock.SetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31,IPAddress.HostToNetworkOrder(index));
      sock.Bind(new IPEndPoint(src,0));
      port=((IPEndPoint)sock.LocalEndPoint!).Port;
-     stage="connect";
+     stage="owner";Trigger.WaitFor(int.Parse(a[2]));Verify();timeout.CancelAfter(6000);stage="connect";
      Console.WriteLine($"FLOW {port} {start:O} pid={Environment.ProcessId} {src}:{port} -> {dst}:443 if={index} UTC={DateTime.UtcNow:O}");
      await sock.ConnectAsync(dst,443,ct);Console.WriteLine($"CONNECTED {port} {DateTime.UtcNow:O}");
      Verify();

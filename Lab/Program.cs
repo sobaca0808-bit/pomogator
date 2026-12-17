@@ -87,7 +87,7 @@ class Program {
       if(nic!=null&&nic.OperationalStatus==OperationalStatus.Up&&nic.GetIPProperties().GetIPv4Properties()?.Index==i&&nic.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()=="198.18.240.1")&&Route()==i){
         index=i;
         Console.WriteLine($"READY if={i} previous={last:O} route={at:O} verified={DateTime.UtcNow:O}");
-        ext.StandardInput.WriteLine($"{nic.Id} {i}");ext.StandardInput.Flush();
+        ext.StandardInput.WriteLine($"{nic.Id} {i} {gui.Id}");ext.StandardInput.Flush();
       }
     }
     if(index>0&&i!=index){
@@ -119,7 +119,7 @@ class Program {
    return false;
   }
   var ports=new[]{int.Parse(b.Groups[1].Value),int.Parse(a.Groups[1].Value)};
-  if(ports[0]==ports[1]||ports.Min()==0)return false;
+  if(!outText.Contains($"OWNER pid={gui.Id} port={ports[0]} ")||ports[0]==ports[1]||ports.Min()==0)return false;
   foreach(int port in ports){
    var e=new TcpEvidence(false,new Spec("sync",begin,port,index,Inner:"198.18.240.1",Until:end));e.FileRead(watch.P);
    Console.WriteLine($"TUPLE pid={(port==ports[0]?gui.Id:ext.Id)} 198.18.240.1:{port} -> 1.1.1.1:443 if={index}");
