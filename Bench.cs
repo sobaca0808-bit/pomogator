@@ -20,7 +20,7 @@ try{
     if(!watch.pDone||!watch.fDone||watch.Own(watch.P)!=null||!Session.All().Any(x=>x.Name==id&&x.Path==foreign.Path))throw new Exception("Cancel failed");
     Console.WriteLine("PASS cancellation: own PktMon stopped, filter removed, independent sentinel still active");
 }finally{Capture.Run("logman",5000,"stop",id,"-ets");}
-var reader=new TcpEvidence(false,new Spec(id,DateTime.UtcNow,1,1));
+var reader=new AckReadOffline.TcpEvidence(false,new Spec(id,DateTime.UtcNow,1,1));
 reader.FileRead(path);
 Console.WriteLine(reader.Describe());
 if(!reader.complete||reader.total<=44807||reader.bad>0)throw new Exception("Long ETL incomplete");

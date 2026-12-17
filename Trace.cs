@@ -81,14 +81,14 @@ internal class Capture(string id):IDisposable{
     bool Only(string value)=>value.Contains(Tag)&&value.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')==1;
 
     public void Dispose(){
-        if(!pDone && Own(P)!=null && SameFilter()){
+        if(!pDone && Own(P)!=null){
             Console.WriteLine(Own(P)?.Summary??"ETW loss unmeasured");
             Pm("stop");
         }
         pDone=Own(P)==null;
         if(!pDone)throw new IOException("Own session stop unconfirmed");
-        if(!fDone && Only(Filters()) && SameFilter() && Empty(Pm("status"))){
-            Pm("filter","remove",Tag);
+        if(!fDone && Only(Filters()) && SameFilter() && Empty(Pm("status")) && SameFilter()){
+            Pm("filter","remove");
             fDone=!Filters().Contains(Tag);
         }
         if(!fDone)throw new IOException("Own filter removal unconfirmed");
