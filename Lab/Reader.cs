@@ -10,7 +10,7 @@ internal sealed record Row(string Provider,DateTime? Time,Func<string> Xml);
 internal sealed partial class TcpEvidence(bool nd,Spec spec)
 {
     internal const string PM="Microsoft-Windows-PktMon", NC="Microsoft-Windows-NDIS-PacketCapture";
-    internal record Sample(string Local,bool Back,uint Seq,uint Ack,byte Flags,int Len,DateTime Time);
+    internal record Sample(string Local,bool Back,uint Seq,uint Ack,byte Flags,int Len,DateTime Time,string Kind);
     internal readonly List<Sample> samples=new();
     string stage="открытие ETL";
     internal int total,providers,inWindow,frames,bad,unparsed;
@@ -21,10 +21,10 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
     int badIf;
     bool overflow;
     readonly List<string> failures=new();
-    void Record(string addr,bool back,uint seq,uint ack,byte flags,int len,DateTime ts){
+    void Record(string addr,bool back,uint seq,uint ack,byte flags,int len,DateTime ts,string kind="-"){
         if(spec.Inner!=null && addr!=spec.Inner)return;
         if(samples.Count>=50000){overflow=true;return;}
-        samples.Add(new(addr,back,seq,ack,flags,len,ts));
+        samples.Add(new(addr,back,seq,ack,flags,len,ts,kind));
     }
     void Fault(Exception ex){
         int code=ex.HResult;

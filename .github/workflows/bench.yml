@@ -1,13 +1,19 @@
-name: 002 Stock desktop TUN and independent socket
+name: 003 Stock TUN and timed TLS writes
 on:
   push:
-    branches: [test/002-desktop-sync]
+    branches: [test/003-tls-sync]
 permissions:
   contents: read
   actions: read
 jobs:
   bench:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [compare, gated]
+    env:
+      SERIES: ${{ matrix.series }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

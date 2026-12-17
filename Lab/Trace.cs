@@ -73,7 +73,7 @@ internal class Capture(string id):IDisposable{
         File.WriteAllText(Path.Combine(Dir,"owner.txt"),own);
         stage="старт PktMon";
         pDone=false;
-        Pm("start","--capture","--pkt-size","96","--file-name",P,"--file-size","256");
+        Pm("start","--capture","--pkt-size","144","--file-name",P,"--file-size","256");
         Thread.Sleep(300);
         if(Own(P)==null)throw new IOException();
     }

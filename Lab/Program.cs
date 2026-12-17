@@ -54,7 +54,7 @@ class Program {
   radio.Select();Wait(()=>radio.Current.IsSelected,"selection");
   ((ExpandCollapsePattern)Id("DiagnosticsPanel")!.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
   Wait(()=>Id("LogBox")!=null,"journal");
-  for(int n=1;n<=5;n++){
+  for(int n=1;n<=(Environment.GetEnvironmentVariable("SERIES")=="compare"?4:5);n++){
    if(!radio.Current.IsSelected||Tun()!=null||Route()!=BaseIndex)throw new Exception("not clean");
    if(!await Cycle(gui,n))return 2;
   }
@@ -66,7 +66,10 @@ class Program {
   string before=Snapshot();
   Console.WriteLine($"BEGIN {n} UTC={DateTime.UtcNow:O}");
   var old=Journal();Console.WriteLine("UI ready");
-  using var ext=Process.Start(new ProcessStartInfo(Path.GetFullPath("utility/Probe.exe")){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true})!;
+  string mode=Environment.GetEnvironmentVariable("SERIES")=="compare"?new[]{"cold","early","cold","early"}[n-1]:"gated";
+  Console.WriteLine($"SPAWN {mode} {DateTime.UtcNow:O}");
+  using var ext=Process.Start(new ProcessStartInfo(Path.GetFullPath("utility/Probe.exe")){Arguments=mode,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true})!;
+  Console.WriteLine($"PROCESS {ext.StartTime.ToUniversalTime():O}");
   if(await ext.StandardOutput.ReadLineAsync()!="ARMED")throw new Exception("not armed");
   var output=ext.StandardOutput.ReadToEndAsync();
   var watch=Pomogator.Vpn.Capture.Begin("1.1.1.1",443);
@@ -87,6 +90,7 @@ class Program {
       if(nic!=null&&nic.OperationalStatus==OperationalStatus.Up&&nic.GetIPProperties().GetIPv4Properties()?.Index==i&&nic.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()=="198.18.240.1")&&Route()==i){
         index=i;
         Console.WriteLine($"READY if={i} previous={last:O} route={at:O} verified={DateTime.UtcNow:O}");
+        Console.WriteLine($"SIGNAL {DateTime.UtcNow:O}");
         ext.StandardInput.WriteLine($"{nic.Id} {i} {gui.Id}");ext.StandardInput.Flush();
       }
     }
@@ -119,13 +123,13 @@ class Program {
    return false;
   }
   var ports=a.Success?new[]{int.Parse(b.Groups[1].Value),int.Parse(a.Groups[1].Value)}:new[]{int.Parse(b.Groups[1].Value)};
-  if(ports.Min()==0 || (a.Success && (!outText.Contains($"OWNER pid={gui.Id} port={ports[0]} ") || ports[0]==ports[1])))return false;
+  if(ports.Min()==0 || (a.Success && ((mode!="early"&&!outText.Contains($"OWNER pid={gui.Id} port={ports[0]} ")) || ports[0]==ports[1])))return false;
   foreach(int port in ports){
    var e=new TcpEvidence(false,new Spec("sync",begin,port,index,Inner:"198.18.240.1",Until:end));e.FileRead(watch.P);
    Console.WriteLine($"TUPLE pid={(port==ports[0]?gui.Id:ext.Id)} 198.18.240.1:{port} -> 1.1.1.1:443 if={index}");
    Console.WriteLine(e.Describe());
    var rows=e.samples.OrderBy(x=>x.Time).DistinctBy(x=>(x.Back,x.Flags,x.Seq,x.Ack,x.Len)).Take(70);
-   foreach(var x in rows)Console.WriteLine($"TCP {x.Time:O} {(x.Back?"IN":"OUT")} flags={x.Flags:X2} seq={x.Seq} ack={x.Ack} len={x.Len}");
+   foreach(var x in rows)Console.WriteLine($"TCP {x.Time:O} {(x.Back?"IN":"OUT")} flags={x.Flags:X2} seq={x.Seq} ack={x.Ack} len={x.Len} tls={x.Kind}");
   }
   Console.WriteLine((a.Success?"END ":"MISSING ")+n);return true;
  }

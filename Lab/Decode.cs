@@ -62,7 +62,9 @@ internal sealed partial class TcpEvidence
         int h=(t[12]>>4)*4,data=total-ip-h;
         if(h<20 || data<0){End("длина TCP/IP");return;}
         Record(back?dst:src,back,BinaryPrimitives.ReadUInt32BigEndian(t[4..]),
-           BinaryPrimitives.ReadUInt32BigEndian(t[8..]),t[13],data,timestamp!.Value);
+           BinaryPrimitives.ReadUInt32BigEndian(t[8..]),t[13],data,timestamp!.Value,
+           data>=9 && t.Length>=h+9 && t[h]==22 && t[h+1]==3 && U(t,h+3)>=4
+           ? t[h+5] switch {1=>"CH",2=>"SH",_=>"HS"} : "-");
     }
     internal void Ndis(byte[] b,int port,uint id,DateTime time){
         unparsed++;
