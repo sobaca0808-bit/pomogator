@@ -1,3 +1,4 @@
+global using Capture=Pomogator.Vpn.Capture;
 global using System.IO;
 global using System.Net.NetworkInformation;
 global using System.Diagnostics;
