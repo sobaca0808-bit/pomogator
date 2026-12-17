@@ -13,7 +13,7 @@ class Probe {
  static int calls,port;
  static async Task<int> Main(string[] args){
   if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 5;
-  Console.WriteLine("ARMED"); var a=Console.ReadLine()!.Split(); if(a.Length!=2||!Guid.TryParse(a[0],out var id)||!int.TryParse(a[1],out var index)||index<=0)return 5;
+  Console.WriteLine("ARMED"); var a=(Console.ReadLine()??"").Split(); if(a.Length!=2||!Guid.TryParse(a[0],out var id)||!int.TryParse(a[1],out var index)||index<=0)return 5;
   var dst=IPAddress.Parse("1.1.1.1");
   var src=IPAddress.Parse("198.18.240.1");
   void Verify(){

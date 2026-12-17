@@ -6,6 +6,24 @@ class Program {
  [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint dst,out uint idx);
  public static int Route(uint addr=0x01010101)=>GetBestInterface(addr,out var idx)==0?(int)idx:0;
  public static int BaseIndex;
+ [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr hwnd);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+ [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,StringBuilder text);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
+ static void Consent(IntPtr parent,int pid){
+   IntPtr dialog=IntPtr.Zero;
+   Wait(()=>{dialog=GetLastActivePopup(parent);return dialog!=IntPtr.Zero&&dialog!=parent&&GetDlgItem(dialog,6)!=IntPtr.Zero;},"no active popup",14000);
+   GetWindowThreadProcessId(dialog,out var actual);
+   if(actual!=pid)throw new Exception("popup PID");
+   var box=AutomationElement.FromHandle(dialog);
+   var kids=box.FindAll(TreeScope.Descendants,Condition.TrueCondition).Cast<AutomationElement>().ToArray();
+   var txt=new StringBuilder(2048);
+   SendMessage(GetDlgItem(dialog,65535),13,(IntPtr)2048,txt);
+   if(!kids.Any(c=>c.Current.Name.Contains("Запустить TUN"))&&!txt.ToString().Contains("Запустить TUN"))throw new Exception("not TUN");
+   if(!PostMessage(GetDlgItem(dialog,6),245,IntPtr.Zero,IntPtr.Zero))throw new Exception("confirmation failed");
+   Console.WriteLine("UI TUN consent "+DateTime.UtcNow.ToString("O"));
+ }
  static AutomationElement ui=null!;
  static AutomationElement? Id(string id)=>ui.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,id));
  static void Click(AutomationElement a)=>((InvokePattern)a.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
@@ -57,15 +75,9 @@ class Program {
   bool gone=false;
   using(watch){
    Console.WriteLine($"ARMED UTC={begin:O} Probe.exe PID={ext.Id}");
-   var confirm=Task.Run(()=>{
-    AutomationElement? dialog=null;
-    Wait(()=>{dialog=AutomationElement.RootElement.FindFirst(TreeScope.Children,new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty,gui.Id),new PropertyCondition(AutomationElement.ClassNameProperty,"#32770")));
-    return dialog!=null;},"no consent dialog",15000);
-    var msg=dialog!.FindAll(TreeScope.Descendants,Condition.TrueCondition).Cast<AutomationElement>().ToArray();
-    if(!msg.Any(c=>c.Current.Name.Contains("Запустить TUN")))throw new Exception("different dialog");
-    Click(msg.First(c=>c.Current.AutomationId=="6"));
-   });
-   Click(Id("Connect")!);await confirm;
+   var hwnd=gui.MainWindowHandle;
+   var confirm=Task.Run(()=>Consent(hwnd,gui.Id));
+   try{Click(Id("Connect")!);await confirm;}catch{ext.StandardInput.Close();throw;}
    var timer=Stopwatch.StartNew();
    var last=DateTime.UtcNow;
    while(timer.Elapsed.TotalSeconds<85){
