@@ -1,0 +1,40 @@
+name: 002 Stock desktop TUN and independent socket
+on:
+  push:
+    branches: [test/002-desktop-sync]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: obs
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49759924178
+          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
+          path: kit
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - shell: pwsh
+        run: |
+          if((Get-FileHash kit/xray-tun.exe).Hash -ne '7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'){throw 'engine'}
+          if((Get-FileHash kit/wintun.dll).Hash -ne 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'){throw 'wintun'}
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash kit/PomogatorVpn.exe).Hash -ne '8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'){throw 'EXE'}
+          if((Get-FileHash kit/PomogatorVpn.dll).Hash -ne 'cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'){throw 'DLL'}
+          if((Get-FileHash kit/Core.dll).Hash -ne '36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'){throw 'Core'}
+          if((Get-FileHash kit/xray.exe).Hash -ne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'){throw 'Xray'}
+          dotnet build obs/Probe -c Release -o utility
+          if($LASTEXITCODE){throw 'probe'}
+          dotnet build obs/Lab -c Release -o lab
+          if($LASTEXITCODE){throw 'lab'}
+          ./lab/Lab.exe
+          if($LASTEXITCODE){throw 'incomplete'}

@@ -11,7 +11,7 @@ internal sealed partial class TcpEvidence(bool nd,Spec spec)
 {
     internal const string PM="Microsoft-Windows-PktMon", NC="Microsoft-Windows-NDIS-PacketCapture";
     internal record Sample(string Local,bool Back,uint Seq,uint Ack,byte Flags,int Len,DateTime Time);
-    readonly List<Sample> samples=new();
+    internal readonly List<Sample> samples=new();
     string stage="открытие ETL";
     internal int total,providers,inWindow,frames,bad,unparsed;
     internal bool complete,limited;

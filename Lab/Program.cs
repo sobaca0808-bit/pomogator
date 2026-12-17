@@ -1,0 +1,119 @@
+using System.Windows.Automation;
+using System.Text;
+using System.Text.RegularExpressions;
+using AckReadOffline;
+class Program {
+ [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint dst,out uint idx);
+ public static int Route(uint addr=0x01010101)=>GetBestInterface(addr,out var idx)==0?(int)idx:0;
+ public static int BaseIndex;
+ static AutomationElement ui=null!;
+ static AutomationElement? Id(string id)=>ui.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,id));
+ static void Click(AutomationElement a)=>((InvokePattern)a.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+ static void Wait(Func<bool> cond,string stage,int limit=10000){
+  var timer=Stopwatch.StartNew();
+  while(!cond()){if(timer.ElapsedMilliseconds>limit)throw new Exception(stage);Thread.Sleep(75);}
+ }
+ static string Snapshot(){
+  var ifaces=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
+    .Select(n=>n.Id+"="+string.Join(",",n.GetIPProperties().DnsAddresses)).Order();
+  return string.Join(";",ifaces)+string.Join(",",new[]{0x01010101u,0x08080808u,0x09090909u,0x227100cbU}.Select(Route));
+ }
+ static NetworkInterface? Tun()=>NetworkInterface.GetAllNetworkInterfaces().SingleOrDefault(n=>n.Name.StartsWith("PmtVpn-"));
+ static async Task<int> Main(){
+  Console.OutputEncoding=Encoding.UTF8;
+  if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||Tun()!=null)return 3;
+  ThreadPool.SetMinThreads(16,16);
+  BaseIndex=Route();
+  using var peer=await Peer.Start();
+  using var gui=Process.Start(new ProcessStartInfo(Path.GetFullPath("kit/PomogatorVpn.exe")){UseShellExecute=false,WorkingDirectory=Path.GetFullPath("kit")})!;
+  Console.WriteLine($"Stock PomogatorVpn.exe PID={gui.Id}");
+  Wait(()=>{gui.Refresh();return gui.MainWindowHandle!=IntPtr.Zero;},"no WPF window",20000);
+  ui=AutomationElement.FromHandle(gui.MainWindowHandle);
+  Wait(()=>Id("Connect")?.Current.IsEnabled==true,"no connect control");
+  var gear=ui.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)).Cast<AutomationElement>().First(x=>x.Current.Name.Contains("Настройки"));
+  Click(gear);Wait(()=>Id("TunMode")!=null,"radio");
+  var radio=(SelectionItemPattern)Id("TunMode")!.GetCurrentPattern(SelectionItemPattern.Pattern);
+  radio.Select();Wait(()=>radio.Current.IsSelected,"selection");
+  ((ExpandCollapsePattern)Id("DiagnosticsPanel")!.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+  Wait(()=>Id("LogBox")!=null,"journal");
+  for(int n=1;n<=5;n++){
+   if(!radio.Current.IsSelected||Tun()!=null||Route()!=BaseIndex)throw new Exception("not clean");
+   if(!await Cycle(gui,n))return 2;
+  }
+  gui.CloseMainWindow();
+  return 0;
+ }
+ static string Journal()=>((ValuePattern)Id("LogBox")!.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+ static async Task<bool> Cycle(Process gui,int n){
+  string before=Snapshot();
+  Console.WriteLine($"BEGIN {n} UTC={DateTime.UtcNow:O}");
+  var old=Journal();
+  using var ext=Process.Start(new ProcessStartInfo(Path.GetFullPath("utility/Probe.exe")){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true})!;
+  if(await ext.StandardOutput.ReadLineAsync()!="ARMED")throw new Exception("not armed");
+  var output=ext.StandardOutput.ReadToEndAsync();
+  var watch=Capture.Begin("1.1.1.1",443);
+  var begin=DateTime.UtcNow;
+  int index=0;
+  bool gone=false;
+  using(watch){
+   Console.WriteLine($"ARMED UTC={begin:O} Probe.exe PID={ext.Id}");
+   var confirm=Task.Run(()=>{
+    AutomationElement? dialog=null;
+    Wait(()=>{dialog=AutomationElement.RootElement.FindFirst(TreeScope.Children,new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty,gui.Id),new PropertyCondition(AutomationElement.ClassNameProperty,"#32770")));
+    return dialog!=null;},"no consent dialog",15000);
+    var msg=dialog!.FindAll(TreeScope.Descendants,Condition.TrueCondition).Cast<AutomationElement>().ToArray();
+    if(!msg.Any(c=>c.Current.Name.Contains("Запустить TUN")))throw new Exception("different dialog");
+    Click(msg.First(c=>c.Current.AutomationId=="6"));
+   });
+   Click(Id("Connect")!);await confirm;
+   var timer=Stopwatch.StartNew();
+   var last=DateTime.UtcNow;
+   while(timer.Elapsed.TotalSeconds<85){
+    int i=Route();var at=DateTime.UtcNow;
+    if(index==0&&i>0&&i!=BaseIndex){
+      var nic=Tun();
+      if(nic!=null&&nic.OperationalStatus==OperationalStatus.Up&&nic.GetIPProperties().GetIPv4Properties()?.Index==i&&nic.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()=="198.18.240.1")&&Route()==i){
+        index=i;
+        Console.WriteLine($"READY if={i} previous={last:O} route={at:O} verified={DateTime.UtcNow:O}");
+        ext.StandardInput.WriteLine($"{nic.Id} {i}");ext.StandardInput.Flush();
+      }
+    }
+    if(index>0&&i!=index){
+     Console.WriteLine($"ROUTE_END previous={last:O} observed={at:O} index={i}");
+     Wait(()=>Tun()==null,"adapter remains",15000);
+     Console.WriteLine($"INTERFACE_ABSENT {DateTime.UtcNow:O}");
+     gone=true;break;
+    }
+    if(index==0&&timer.Elapsed.TotalSeconds>5&&timer.ElapsedMilliseconds%1000<25&&Id("Connect")!.Current.Name.Contains("Повторить"))break;
+    last=at;
+    await Task.Delay(10);
+   }
+   ext.StandardInput.Close();
+   await ext.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+  }
+  var end=DateTime.UtcNow;var outText=await output;
+  Console.WriteLine(outText);
+  await Task.Delay(1600);
+  var journal=Journal();
+  if(journal.StartsWith(old))journal=journal[old.Length..];
+  foreach(string l in journal.Split('\n').Where(x=>Regex.IsMatch(x,"Поток 1[.]1[.]1[.]1:443|через Wintun без|закреплённая цель|Исходные маршруты|До TUN · HTTPS|TUN: параметры|удалены",RegexOptions.IgnoreCase)))Console.WriteLine("UI summary "+l.Trim().Replace("\r",""));
+  var b=Regex.Matches(journal,@"Поток 1\.1\.1\.1:443 · порт (\d+)").LastOrDefault();
+  var a=Regex.Match(outText,@"FLOW (\d+) ");
+  var clean=before==Snapshot()&&Tun()==null&&!File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"));
+  Console.WriteLine($"CLEAN {n} baseline={clean} gone={gone} GUI={gui.Id} exitProbe={ext.ExitCode}");
+  if(!clean||!gone||b==null||!a.Success){
+   Console.WriteLine("No pair. Error class: "+string.Join(",",new[]{"До TUN","VLESS","TCP сервера","нет доступа","нет связи","не подтверждён","не запущен","интерфейс","VLESS до установки","другой VPN","маршрут","системный прокси","TUN не запущен","помощник"}.Where(w=>journal.Contains(w))));
+   return false;
+  }
+  var ports=new[]{int.Parse(b.Groups[1].Value),int.Parse(a.Groups[1].Value)};
+  if(ports[0]==ports[1]||ports.Min()==0)return false;
+  foreach(int port in ports){
+   var e=new TcpEvidence(false,new Spec("sync",begin,port,index,Inner:"198.18.240.1",Until:end));e.FileRead(watch.P);
+   Console.WriteLine($"TUPLE pid={(port==ports[0]?gui.Id:ext.Id)} 198.18.240.1:{port} -> 1.1.1.1:443 if={index}");
+   Console.WriteLine(e.Describe());
+   var rows=e.samples.OrderBy(x=>x.Time).DistinctBy(x=>(x.Back,x.Flags,x.Seq,x.Ack,x.Len)).Take(70);
+   foreach(var x in rows)Console.WriteLine($"TCP {x.Time:O} {(x.Back?"IN":"OUT")} flags={x.Flags:X2} seq={x.Seq} ack={x.Ack} len={x.Len}");
+  }
+  Console.WriteLine("END "+n);return true;
+ }
+}

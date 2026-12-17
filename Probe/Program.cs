@@ -12,8 +12,9 @@ class Probe {
  [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint dst,out uint idx);
  static int calls,port;
  static async Task<int> Main(string[] args){
-  if(args.Length!=2||!Guid.TryParse(args[0],out var id)||!int.TryParse(args[1],out var index)||index<=0)return 5;
-  var dst=IPAddress.Parse("198.51.100.10");
+  if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 5;
+  Console.WriteLine("ARMED"); var a=Console.ReadLine()!.Split(); if(a.Length!=2||!Guid.TryParse(a[0],out var id)||!int.TryParse(a[1],out var index)||index<=0)return 5;
+  var dst=IPAddress.Parse("1.1.1.1");
   var src=IPAddress.Parse("198.18.240.1");
   void Verify(){
    var nic=NetworkInterface.GetAllNetworkInterfaces().Single(n=>Guid.Parse(n.Id)==id);
@@ -39,7 +40,7 @@ class Probe {
      port=((IPEndPoint)sock.LocalEndPoint!).Port;
      stage="connect";
      Console.WriteLine($"FLOW {port} {start:O} pid={Environment.ProcessId} {src}:{port} -> {dst}:443 if={index} UTC={DateTime.UtcNow:O}");
-     await sock.ConnectAsync(dst,443,ct);
+     await sock.ConnectAsync(dst,443,ct);Console.WriteLine($"CONNECTED {port} {DateTime.UtcNow:O}");
      Verify();
      if(!sock.LocalEndPoint!.Equals(new IPEndPoint(src,port)))throw new IOException();
      stage="TLS";
