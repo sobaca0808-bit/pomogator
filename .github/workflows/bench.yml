@@ -32,6 +32,8 @@ jobs:
           if((Get-FileHash kit/PomogatorVpn.dll).Hash -ne 'cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'){throw 'DLL'}
           if((Get-FileHash kit/Core.dll).Hash -ne '36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'){throw 'Core'}
           if((Get-FileHash kit/xray.exe).Hash -ne '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'){throw 'Xray'}
+          go build -o fixture.exe obs/fixture.go
+          if($LASTEXITCODE){throw "TLS fixture"}
           dotnet build obs/Probe -c Release -o utility
           if($LASTEXITCODE){throw 'probe'}
           dotnet build obs/Lab -c Release -o lab
