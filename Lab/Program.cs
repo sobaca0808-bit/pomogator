@@ -47,11 +47,11 @@ class Program {
  static async Task<bool> Cycle(Process gui,int n){
   string before=Snapshot();
   Console.WriteLine($"BEGIN {n} UTC={DateTime.UtcNow:O}");
-  var old=Journal();
+  var old=Journal();Console.WriteLine("UI ready");
   using var ext=Process.Start(new ProcessStartInfo(Path.GetFullPath("utility/Probe.exe")){UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true})!;
   if(await ext.StandardOutput.ReadLineAsync()!="ARMED")throw new Exception("not armed");
   var output=ext.StandardOutput.ReadToEndAsync();
-  var watch=Capture.Begin("1.1.1.1",443);
+  var watch=Pomogator.Vpn.Capture.Begin("1.1.1.1",443);
   var begin=DateTime.UtcNow;
   int index=0;
   bool gone=false;
@@ -102,6 +102,7 @@ class Program {
   var clean=before==Snapshot()&&Tun()==null&&!File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"));
   Console.WriteLine($"CLEAN {n} baseline={clean} gone={gone} GUI={gui.Id} exitProbe={ext.ExitCode}");
   if(!clean||!gone||b==null||!a.Success){
+   Console.WriteLine("Stages "+string.Join(",",new[]{"До TUN","TCP сервера","Xray","локальным HTTP","VLESS до установки","не удалось","WinSock","не ответил","завершился","Проверка HTTPS","отказ","IPv4","помощник","VLESS:"}.Where(w=>journal.Contains(w))));
    Console.WriteLine("No pair. Error class: "+string.Join(",",new[]{"До TUN","VLESS","TCP сервера","нет доступа","нет связи","не подтверждён","не запущен","интерфейс","VLESS до установки","другой VPN","маршрут","системный прокси","TUN не запущен","помощник"}.Where(w=>journal.Contains(w))));
    return false;
   }
