@@ -8,7 +8,7 @@ permissions:
 jobs:
   bench:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,10 +52,20 @@ jobs:
           Copy-Item package/RESULTS/README.txt release/RESULTS
           Copy-Item evidence release/Windows-CI -Recurse
           Compress-Archive release/* Observer-004-win-x64.zip
-          Write-Host "ZIP SHA256 $((Get-FileHash Observer-004-win-x64.zip).Hash)"
+          $hash=(Get-FileHash Observer-004-win-x64.zip).Hash.ToLowerInvariant()
+          Write-Host "ZIP SHA256 $hash"
+          Set-Content -Encoding ascii Observer-004-SHA256.txt "$hash  Observer-004-win-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Observer-004-tested
-          path: Observer-004-win-x64.zip
+          path: |
+            Observer-004-win-x64.zip
+            Observer-004-SHA256.txt
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Observer-004-CI-evidence
+          path: evidence/*.txt
+          if-no-files-found: warn

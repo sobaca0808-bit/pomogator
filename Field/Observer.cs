@@ -38,16 +38,19 @@ class Observer {
   var c=new Capture(token.ToString("N"));
   using var parent=Process.GetProcessById(int.Parse(args[2]));
   using var child=Process.GetProcessById(int.Parse(args[3]));
-  if(parent.MainModule!.FileName!=Environment.ProcessPath||child.MainModule!.FileName!=Environment.ProcessPath)return 2;
+  if(!string.Equals(parent.MainModule!.FileName,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase)||!string.Equals(child.MainModule!.FileName,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase))return 2;
   Console.WriteLine("OK");
-  if(!parent.WaitForExit(165000)||!File.Exists(Path.Combine(c.Dir,"closed"))){
+  bool ended=parent.WaitForExit(165000);
+  if(!File.Exists(Path.Combine(c.Dir,"closed"))){
    try{if(!child.HasExited)child.Kill();}catch{}
    Thread.Sleep(500);
    try{
-    c.pDone=false;c.fDone=!File.Exists(Path.Combine(c.Dir,"owner.txt"));c.Dispose();
+    c.pDone=false;c.fDone=!File.Exists(Path.Combine(c.Dir,"baseline.txt"));c.Dispose();
+    c.PurgeRaw();
     File.WriteAllText(Path.Combine(c.Dir,"guard.local"),"checked");
    }catch{File.WriteAllText(Path.Combine(c.Dir,"guard.local"),"unconfirmed");}
   }
+  else if(ended||parent.WaitForExit(210000)){try{c.PurgeRaw();}catch{}}
   return 0;
  }
  internal static bool Admin()=>new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -58,7 +61,7 @@ class Observer {
    if(args[0]=="guard"&&Console.IsInputRedirected)return Guard(args);
    return 1;
   }
-  if(!OperatingSystem.IsWindowsVersionAtLeast(10)||!Environment.Is64BitOperatingSystem||!Admin()){
+  if(!OperatingSystem.IsWindowsVersionAtLeast(10)||!Environment.Is64BitOperatingSystem||!Environment.Is64BitProcess||!Admin()){
    Console.WriteLine("СТОП · Требуется Windows x64 и запуск START.cmd от имени администратора. Захват не начат.");return 3;
   }
   using var mutex=new Mutex(true,@"Global\SintezMery-TUN-Observer004",out var first);
@@ -78,7 +81,8 @@ class Observer {
   stage="Не подтверждена диагностическая 0.4.8 (4af6016)";
   var exe=p.MainModule!.FileName;
   if(Hash(exe)!="8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1"||
-    Hash(Path.Combine(Path.GetDirectoryName(exe)!,"PomogatorVpn.dll"))!="cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4")throw new IOException();
+    Hash(Path.Combine(Path.GetDirectoryName(exe)!,"PomogatorVpn.dll"))!="cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4"||
+    Hash(Path.Combine(Path.GetDirectoryName(exe)!,"Core.dll"))!="36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252")throw new IOException();
   stage="Выберите VPN-туннель TUN и раскройте журнал до старта";
   var old=Journal(p);
   stage="Уже есть PmtVpn или нет исходного маршрута";
@@ -96,6 +100,7 @@ class Observer {
   if(await guard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15))!="OK")throw new IOException();
   var start=DateTime.UtcNow;var until=start;
   int index=0;bool appeared=false,gone=false,prompt=false;string? guid=null;
+  Task<HashSet<uint>>? mapping=null;
   try{
    stage="Проверьте доступность PktMon, ETW и отсутствие чужих записей и фильтров";
    c.StartP("1.1.1.1",443);
@@ -118,13 +123,16 @@ class Observer {
      int route=Route();
      if(index==0&&route!=0&&route!=initial&&n.OperationalStatus==OperationalStatus.Up&&n.Supports(NetworkInterfaceComponent.IPv4)
        &&n.GetIPProperties().GetIPv4Properties()?.Index==route&&n.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()=="198.18.240.1")&&Route()==route){
+       if(NetworkInterface.GetAllNetworkInterfaces().Count(a=>a.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()=="198.18.240.1"))!=1)throw new IOException();
        index=route;
        Log($"ROUTE_READY {DateTime.UtcNow:O} IF={index}");
        if(probe.HasExited)Log("PROBE_UNAVAILABLE · Запрос не отправлен.");else {probe.StandardInput.WriteLine($"{n.Id} {index} {p.Id}");probe.StandardInput.Flush();}
+       int observedIndex=index;
+       mapping=Task.Run(()=>Components.Read(observedIndex));
      }
      if(index!=0&&probe.HasExited&&!prompt&&timer.Elapsed.TotalSeconds>65){prompt=true;Log("Если VPN подключён, отключите его штатной кнопкой один раз.");}
     }
-    await Task.Delay(appeared?120:60);
+    await Task.Delay(appeared?80:60);
    }
    until=DateTime.UtcNow;
   }finally{
@@ -132,6 +140,7 @@ class Observer {
    try{c.Dispose();File.WriteAllText(Path.Combine(c.Dir,"closed"),"1");Log("STOP_OK · Собственная запись остановлена или не начата, собственного фильтра не осталось.");}
    catch{Log("СТОП · Остановка PktMon или снятие своего фильтра не подтверждены. Не запускайте повторно. Проверьте guard.local.");throw;}
   }
+  try{
   if(!appeared){Log("NO_TUN · Wintun не появился. Внешний HTTPS не отправлен.");return 8;}
   await Task.Delay(2200);
   Log($"RESTORE IFabsent={gone} snapshot={Snapshot()==before} · активные IF, DNS и выбор четырёх маршрутов");
@@ -140,6 +149,10 @@ class Observer {
   string journal="";
   try{var current=Journal(p);if(current.StartsWith(old,StringComparison.Ordinal))journal=current[old.Length..];}catch{}
   stage="Обработка локальной записи";
-  return Evidence.Analyze(p.Id,probe.Id,lines,journal,index,c,start,until);
+  HashSet<uint> components=new();
+  if(mapping!=null)try{components=await mapping.WaitAsync(TimeSpan.FromSeconds(7));}catch{}
+  int result=Evidence.Analyze(p.Id,probe.Id,lines,journal,index,c,start,until,components);
+  return gone&&Snapshot()==before?result:9;
+  }finally{try{c.PurgeRaw();Log("RAW_REMOVED · временные кадры удалены.");}catch{Log("RAW_CLEANUP_UNCONFIRMED · не передавайте временную запись.");}}
  }
 }

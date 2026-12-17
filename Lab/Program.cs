@@ -2,6 +2,7 @@ using System.Windows.Automation;
 using System.Text;
 using System.Text.RegularExpressions;
 using AckReadOffline;
+using Microsoft.Win32;
 class Program {
  [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint dst,out uint idx);
  public static int Route(uint addr=0x01010101)=>GetBestInterface(addr,out var idx)==0?(int)idx:0;
@@ -36,6 +37,18 @@ class Program {
     .Select(n=>n.Id+"="+string.Join(",",n.GetIPProperties().DnsAddresses)).Order();
   return string.Join(";",ifaces)+string.Join(",",new[]{0x01010101u,0x08080808u,0x09090909u,0x227100cbU}.Select(Route));
  }
+ static string SettingsSnapshot(){
+  // CI only: compare complete IPv4 route identities, DNS, interface forwarding and proxy values.
+  const string ps="$ErrorActionPreference='Stop'; Get-NetRoute -AddressFamily IPv4 | Sort-Object DestinationPrefix,InterfaceIndex,NextHop,RouteMetric | Select-Object DestinationPrefix,InterfaceIndex,NextHop,RouteMetric,Protocol,PolicyStore | ConvertTo-Json -Compress; Get-DnsClientServerAddress | Sort-Object InterfaceIndex,AddressFamily | Select-Object InterfaceIndex,AddressFamily,ServerAddresses | ConvertTo-Json -Compress; Get-NetIPInterface -AddressFamily IPv4 | Sort-Object InterfaceIndex | Select-Object InterfaceIndex,Forwarding,Dhcp | ConvertTo-Json -Compress";
+  var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+  foreach(var a in new[]{"-NoProfile","-NonInteractive","-Command",ps})info.ArgumentList.Add(a);
+  using var p=Process.Start(info)!;var output=p.StandardOutput.ReadToEndAsync();var err=p.StandardError.ReadToEndAsync();
+  if(!p.WaitForExit(30000)){p.Kill();throw new TimeoutException("read-only snapshot");}
+  if(p.ExitCode!=0||err.Result.Length>0)throw new IOException("read-only snapshot");
+  using var reg=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+  string proxy=string.Join("|",new[]{"ProxyEnable","ProxyServer","ProxyOverride","AutoConfigURL","AutoDetect"}.Select(k=>reg?.GetValue(k)?.ToString()??"<missing>"));
+  return output.Result+"|"+proxy;
+ }
  static NetworkInterface? Tun()=>NetworkInterface.GetAllNetworkInterfaces().SingleOrDefault(n=>n.Name.StartsWith("PmtVpn-"));
  static async Task<int> Main(){
   Console.OutputEncoding=Encoding.UTF8;
@@ -55,16 +68,18 @@ class Program {
   ((ExpandCollapsePattern)Id("DiagnosticsPanel")!.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
   Wait(()=>Id("LogBox")!=null,"journal");
   Negative.Tests();
+  bool pass=true;
   foreach(string n in new[]{"cancel","normal","denied","dead","absent"}){
    if(!radio.Current.IsSelected||Tun()!=null||Route()!=BaseIndex)throw new Exception("not clean");
-   if(!await Cycle(gui,n))return 2;
+   if(!await Cycle(gui,n))pass=false;
   }
   gui.CloseMainWindow();
-  return 0;
+  return pass?0:2;
  }
 
  static async Task<bool> Cycle(Process gui,string mode){
   string before=Snapshot();
+  string settings=SettingsSnapshot();
   var filters=Capture.Pm("filter","list");
   Peer.Deny=mode=="denied";
   var file=Path.GetFullPath("package/Observer.exe");
@@ -91,18 +106,18 @@ class Program {
   }
   await job.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(155));await collect;
   string report=File.ReadAllText(Directory.GetFiles("package/RESULTS","TUN-*.txt").OrderBy(File.GetLastWriteTimeUtc).Last());
-  if(before!=Snapshot()||filters!=Capture.Pm("filter","list")||Tun()!=null||File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"))||!report.Contains("STOP_OK"))throw new Exception("cleanup");
+  if(before!=Snapshot()||settings!=SettingsSnapshot()||filters!=Capture.Pm("filter","list")||Tun()!=null||File.Exists(Path.Combine(Peer.root,"tun-recovery.dpapi"))||!report.Contains("STOP_OK"))throw new Exception("cleanup");
   if(Regex.IsMatch(report,@"(?i)vless://|https?://|Synthetic|privatekey|[a-z]:\|[0-9a-f]{8}-[0-9a-f]{4}-"))throw new Exception("privacy");
   File.Copy(Directory.GetFiles("package/RESULTS","TUN-*.txt").OrderBy(File.GetLastWriteTimeUtc).Last(),"evidence/"+mode+".txt");
   bool ok=mode switch{
     "cancel"=>job.ExitCode==6&&!report.Contains("FLOW "),
     "absent"=>job.ExitCode==8&&report.Contains("NO_TUN"),
-    "normal"=>report.Contains("BUILTIN RemoteCertificate")&&report.Contains("TLS AuthenticationException")&&report.Contains("TLS_PAIR overlap_ms=")&&Regex.Matches(report,"покрытие да").Count==2,
+    "normal"=>report.Contains("BUILTIN RemoteCertificate")&&report.Contains("TLS AuthenticationException")&&report.Contains("TLS_PAIR overlap_ms=")&&Regex.Matches(report,"покрытие да").Count==2&&Regex.Matches(report,"WINTUN_COMPONENT verified").Count==2,
     "denied"=>Peer.Drops>=2&&report.Contains("ERROR ")&&!report.Contains("VERIFIED route"),
     "dead"=>report.Contains("PROBE_UNAVAILABLE")&&!report.Contains("FLOW "),
     _=>false};
   if(mode!="cancel"&&mode!="absent")ok &= report.Contains("RESTORE IFabsent=True snapshot=True");
-  Console.WriteLine($"TEST {mode} ok={ok} exit={job.ExitCode} network=True filters=True drops={Peer.Drops}");
+  Console.WriteLine($"TEST {mode} ok={ok} exit={job.ExitCode} network=True IPv4RoutesDnsForwardingProxy=True filters=True drops={Peer.Drops}");
   return ok;
  }
 }

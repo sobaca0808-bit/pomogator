@@ -62,13 +62,13 @@ internal class Capture(string id):IDisposable{
         stage="проверка свободных сеансов";
         if(Session.All().Any(x=>Regex.IsMatch(x.Name,"^(PktMon|NetshTrace|NetTrace)$",RegexOptions.IgnoreCase)) ||
            !Empty(Pm("status")) || !Empty(Filters()))throw new IOException();
+        if(new DriveInfo(Path.GetPathRoot(Dir)!).AvailableFreeSpace<1024L*1024*1024)throw new IOException();
         map=Pm("list","--json");
         if(map.Length<5)throw new IOException();
-        File.WriteAllText(Path.Combine(Dir,"components.local.json"),map);
         var filters=Filters();
         if(!Empty(filters))throw new IOException();
         stage="фильтр PktMon";
-        before=filters;fDone=false;
+        before=filters;File.WriteAllText(Path.Combine(Dir,"baseline.txt"),filters);fDone=false;
         Pm("filter","add",Tag,"-i",remote,"-t","TCP","-p",port.ToString());
         string own=Filters();
         if(!Only(own))throw new IOException();
@@ -79,7 +79,19 @@ internal class Capture(string id):IDisposable{
         Thread.Sleep(300);
         if(Own(P)==null)throw new IOException();
     }
-    public bool SameFilter()=>File.ReadAllText(Path.Combine(Dir,"owner.txt"))==Filters();
+    public bool SameFilter(){
+       var current=Filters();
+       if(!Only(current))return false;
+       if(File.Exists(Path.Combine(Dir,"owner.txt")))return File.ReadAllText(Path.Combine(Dir,"owner.txt"))==current;
+       // Crash between installation and persistence: the unique tag must be the only filter,
+       // with an independently saved empty baseline.
+       return File.Exists(Path.Combine(Dir,"baseline.txt"))&&Empty(File.ReadAllText(Path.Combine(Dir,"baseline.txt")));
+    }
+    public void PurgeRaw(){
+       if(Own(P)!=null)throw new IOException("capture still open");
+       if(File.Exists(P))File.Delete(P);
+       if(File.Exists(Path.Combine(Dir,"components.local.json")))File.Delete(Path.Combine(Dir,"components.local.json"));
+    }
     bool Only(string value)=>value.Contains(Tag)&&value.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')==1;
 
     public Session? loss;
@@ -96,5 +108,7 @@ internal class Capture(string id):IDisposable{
         }
         if(!fDone && !Filters().Contains(Tag))fDone=true;
         if(!fDone)throw new IOException("Own filter removal unconfirmed");
-    }
+        if(File.Exists(Path.Combine(Dir,"baseline.txt"))&&Filters()!=File.ReadAllText(Path.Combine(Dir,"baseline.txt")))throw new IOException("Filter baseline changed");
+        
+            }
 }

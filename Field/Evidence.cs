@@ -10,11 +10,11 @@ internal static class Evidence {
     if(s.Contains(code))return code;
   return "не определено";
  }
- public static int Analyze(int pid,int ext,string lines,string journal,int index,Capture c,DateTime start,DateTime end){
+ public static int Analyze(int pid,int ext,string lines,string journal,int index,Capture c,DateTime start,DateTime end,HashSet<uint> components){
   int stock=Number(lines,$@"^OWNER pid={pid} port=(\d+) "),other=Number(lines,@"^CONNECTING (\d+) ");
   var current=journal.Split('\n').Where(l=>l.Contains("Поток 1.1.1.1:443 · порт ")).ToArray();
   int logged=current.Length==1?Number(current[0],@"порт (\d+) "):0;
-  if(stock==0)stock=logged;
+  if(stock==0&&logged!=0)Log($"BUILTIN journal port={logged}; PID-сопоставление таблицей TCP не подтверждено.");
   if(stock!=0&&stock==logged){
    var tls=journal.Split('\n').Where(l=>l.Contains("HTTPS напрямую через Wintun, закреплённая цель")).ToArray();
    if(tls.Length==0)tls=journal.Split('\n').Where(l=>l.Contains("HTTPS через Wintun без системного прокси")).ToArray();
@@ -29,29 +29,36 @@ internal static class Evidence {
    if(port==0){Log($"PID={owner} порт не установлен, результат неизвестен");ok=false;continue;}
    Log($"TUPLE PID={owner} 198.18.240.1:{port} -> 1.1.1.1:443 IF={index}");
    var e=new TcpEvidence(false,new Spec("004",start,port,index,Inner:"198.18.240.1",Until:end));e.FileRead(c.P);
+   if(!Reliable(e,c.loss)){Log($"INCOMPLETE · прочитано {e.total}; EOF={e.complete}; bad={e.bad}; frames={e.frames}; потери ETW не исключены. ACK/RST/Drop неизвестны.");ok=false;continue;}
    Log(e.Describe());
-   if(!Reliable(e,c.loss)){Log("INCOMPLETE · чтение или потери ETW не позволяют делать отрицательные выводы.");ok=false;continue;}
    var rows=e.samples.Select((x,i)=>(x,m:e.meta[i])).OrderBy(t=>t.x.Time).ToArray();
+   bool ifMatch=rows.Any(t=>components.Contains(t.m.comp));
+   Log(ifMatch?"WINTUN_COMPONENT verified":"WINTUN_COMPONENT UNKNOWN · интерфейс проверен по маршруту и уникальному адресу; прямого сопоставления компонента PktMon нет.");
+   if(!ifMatch)ok=false;
    var syn=rows.Where(t=>!t.x.Back&&(t.x.Flags&2)!=0).Select(t=>t.x.Seq).Distinct().ToArray();
    if(syn.Length!=1){Log("Нет уникального SYN");ok=false;continue;}
    var ch=rows.FirstOrDefault(t=>!t.x.Back&&t.x.Kind=="CH").x;
    var sh=rows.FirstOrDefault(t=>t.x.Back&&t.x.Kind=="SH").x;
    if(ch!=null&&sh!=null&&sh.Time>ch.Time)events.Add((ch.Time,sh.Time));
-   var seen=new HashSet<(uint,uint,uint,int)>();int count=0;
+   var seen=new Dictionary<(bool,uint,uint,uint,int),ulong>();
+   bool Repeated(bool back,uint comp,uint edge,uint seq,int len,ulong group){var k=(back,comp,edge,seq,len);bool repeat=seen.TryGetValue(k,out ulong old)&&old!=0&&group!=0&&old!=group;seen[k]=group;return repeat;}int count=0;
    var buf=new StringBuilder();
    foreach(var (x,m) in rows){
     if(++count>1500){buf.AppendLine("Ограничен вывод событий. Сводка рассчитана по всей прочитанной записи.");ok=false;break;}
     uint finish=unchecked(x.Seq+(uint)x.Len);
     string repeat="",cover="";
-    if(x.Back&&x.Len>0){
-     if(!seen.Add((m.comp,m.edgeId,x.Seq,x.Len)))repeat=" повтор диапазона в точке (возможная ретрансляция)";
+    if(x.Len>0){
+     if(!x.Back){if(Repeated(x.Back,m.comp,m.edgeId,x.Seq,x.Len,m.packet))repeat=" повтор исходящего диапазона (возможная ретрансляция)";}
+     else{
+     if(Repeated(x.Back,m.comp,m.edgeId,x.Seq,x.Len,m.packet))repeat=" повтор диапазона в точке (возможная ретрансляция)";
      var ack=rows.FirstOrDefault(t=>t.x.Time>x.Time&&!t.x.Back&&(t.x.Flags&22)==16&&unchecked((int)(t.x.Ack-finish))>=0).x;
      cover=ack==null?" ACK не наблюдался":$" покрытие={ack.Ack}@{ack.Time:HH:mm:ss.fffffff}";
+     }
     }
     buf.AppendLine($"{x.Time:HH:mm:ss.fffffff} {(x.Back?"IN":"OUT")} C={m.comp} edge={m.edgeId} group={m.packet} flags={x.Flags:X2} {x.Kind} SEQ=[{x.Seq},{finish}) len={x.Len} ack={x.Ack}{cover}{repeat}"+(m.drop?$" DROP={m.why}":"")+((x.Flags&1)!=0?" FIN":"")+((x.Flags&4)!=0?" RST":"")+((x.Flags&2)!=0?" SYN":""));
    }
    Log(buf.ToString());
-   Log("Отсутствие DropReason не исключает сброс. Нулевые идентификаторы могут означать отсутствие метаданных.");
+   Log("Входящие и исходящие повторы на разных точках захвата не равны ретрансляции. Отсутствие DropReason не исключает сброс. Нулевые идентификаторы могут означать отсутствие метаданных.");
   }
   if(events.Count==2)Log("TLS_PAIR overlap_ms="+(events.Min(t=>t.sh)-events.Max(t=>t.ch)).TotalMilliseconds.ToString("F4",System.Globalization.CultureInfo.InvariantCulture));
   else Log("TLS_PAIR UNKNOWN · нет обеих пар CH/SH. Отсутствие метки не доказывает потерю.");
