@@ -1,0 +1,31 @@
+name: 008 published ZIP crash-only watchdog acceptance (isolated CI)
+on:
+  push:
+    branches: [test/008-guard-crash]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  crash:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50191160478
+          name: Pomogator-QPC-007-field-tested
+          path: downloaded
+      - name: Verify published ZIP and kill only main Observer007 after own PktMon starts
+        shell: powershell
+        run: |
+          $code=Get-Content .github/scripts/sm008-crash.ps1 -Raw -Encoding UTF8
+          & ([scriptblock]::Create($code))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM008-crash-evidence
+          path: crash-evidence
