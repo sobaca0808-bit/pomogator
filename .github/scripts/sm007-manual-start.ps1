@@ -108,11 +108,11 @@ try {
   $mode=WaitFor {FindId 'TunMode'} 5
   if(!$mode){
     $settings=FindId 'SettingsButton'
-    if(!$settings){$settings=$gui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Настройки'))}
+    if(!$settings){$settings=@($gui.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)) | Where-Object {$_.Current.Name -like '*Настройки*'}) | Select-Object -First 1}
     if($settings){$settings.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke();$mode=WaitFor {FindId 'TunMode'} 5}
   }
   if(!$mode){throw 'TunMode not visible'}
-  $mode.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  $radio=$mode.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern);$radio.Select();if(!(WaitFor {if($radio.Current.IsSelected){1}} 5)){throw 'TUN selection could not be verified'}
   $diag=WaitFor {FindId 'DiagnosticsPanel'} 5
   if(!$diag){throw 'DiagnosticsPanel not visible'}
   $expand=$diag.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
