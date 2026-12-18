@@ -1,0 +1,31 @@
+name: 007 published ZIP Explorer launch and Esc only
+on:
+  push:
+    branches: [test/007-manual-start]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  manual:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50191160478
+          name: Pomogator-QPC-007-field-tested
+          path: downloaded
+      - name: Verify published ZIP and attempt Explorer double click, no Connect
+        shell: powershell
+        run: |
+          $code=Get-Content .github/scripts/sm007-manual-start.ps1 -Raw -Encoding UTF8
+          & ([scriptblock]::Create($code))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM007-manual-launch-evidence
+          path: manual-evidence
