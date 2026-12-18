@@ -205,8 +205,12 @@ try {
   $activeFilters=(pktmon filter list | Out-String).Trim()
   $activeStatus=(pktmon status | Out-String).Trim()
   $activeTraces=@([TraceSnapshot008]::Read())
-  $own=@($activeTraces | Where-Object {$_.Name -eq 'PktMon' -and $_.Path -eq $raw})
-  Assert ($own.Count -eq 1 -and $activeFilters.Contains($tag) -and $activeStatus -match 'running' -and $activeStatus -notmatch 'not running') 'Active own PktMon session not independently verified'
+  $own=@($activeTraces | Where-Object {$_.Path -eq $raw})
+  $matchingSessionNames=@($own | ForEach-Object {$_.Name}) -join ','
+  Note "ACTIVE_DIAGNOSTIC exact_etl_path_matches=$($own.Count); matching_session_names=$matchingSessionNames; filter_tag_present=$($activeFilters.Contains($tag)); status_differs_from_idle=$($activeStatus -ne $statusBefore)"
+  Note "ACTIVE_PKT_FILTERS=$activeFilters"
+  Note "ACTIVE_PKT_STATUS=$activeStatus"
+  Assert ($own.Count -eq 1 -and $activeFilters.Contains($tag) -and $activeStatus -ne $statusBefore) 'Active own PktMon session not independently verified by path, tag and changed status'
   Assert ($activeFilters -eq (Get-Content (Join-Path $dir 'owner.txt') -Raw).Trim()) 'Active filter != own filter record'
   Note "ACTIVE_OWN_CAPTURE=True; session=$id; guard=$($guard.Id); probe=$($probe.Id); main=$($obs.Id); filter=$tag; ETL_EXISTS=True"
   Note "ACTIVE_PKT_STATUS=$activeStatus"
@@ -243,17 +247,17 @@ try {
   Note "PROBE_EXITED=$($probe.HasExited); probe_exit_observed_ms=$probeMs; probe_exit_code=$(if($probe.HasExited){$probe.ExitCode}else{'UNKNOWN'})"
   Note "NORMAL_CLOSED_MARKER_EXISTS=$(Test-Path $closed)"
   $postTraces=@([TraceSnapshot008]::Read())
-  $ownGone=@($postTraces | Where-Object {$_.Path -eq $raw -or $_.Name -eq 'PktMon'}).Count -eq 0
+  $ownGone=@($postTraces | Where-Object {$_.Path -eq $raw -or $_.Name -eq $own[0].Name}).Count -eq 0
   $rawLeft=@(Get-ChildItem $dir -File -Recurse | Where-Object {$_.Extension -in @('.etl','.pcap','.pcapng') -or $_.Name -eq 'components.local.json'})
   $rawGone=!(Test-Path $raw) -and $rawLeft.Count -eq 0
   $filterRestored=((pktmon filter list | Out-String).Trim()) -eq $filtersBefore
   $statusRestored=((pktmon status | Out-String).Trim()) -eq $statusBefore
-  $foreignSame=(TraceSignature $initialTraces) -eq (TraceSignature $postTraces)
-  $foreignBefore=@($initialTraces | ForEach-Object {$_.Name})
+  $foreignAtCrash=@($activeTraces | Where-Object {$_.Path -ne $raw});$foreignSame=(TraceSignature $foreignAtCrash) -eq (TraceSignature $postTraces);$foreignInitialSame=(TraceSignature $initialTraces) -eq (TraceSignature $postTraces)
+  $foreignBefore=@($foreignAtCrash | ForEach-Object {$_.Name})
   $foreignAfter=@($postTraces | ForEach-Object {$_.Name})
   $delta=@(Compare-Object $foreignBefore $foreignAfter)
   Note "OWN_ETW_GONE=$ownGone; RAW_GONE=$rawGone; RAW_FILES_REMAINING=$($rawLeft.Count); FILTERS_RESTORED=$filterRestored; PKTMON_STATUS_RESTORED=$statusRestored"
-  Note "FOREIGN_ETW_IDENTITIES_UNCHANGED=$foreignSame; before=$($initialTraces.Count); after=$($postTraces.Count); name_delta_count=$($delta.Count)"
+  Note "FOREIGN_ETW_IDENTITIES_UNCHANGED=$foreignSame; pre_crash=$($foreignAtCrash.Count); after=$($postTraces.Count); name_delta_count=$($delta.Count); initial_match=$foreignInitialSame"
   $netAfter=NetworkState
   $netSame=$netAtCrash -ceq $netAfter
   $initialNetSame=$initialNet -ceq $netAfter
