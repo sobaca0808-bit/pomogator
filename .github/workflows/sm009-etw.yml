@@ -1,0 +1,30 @@
+name: 009 isolated Windows ETW TCPIP AFD WFP controls (no VPN)
+on:
+  push:
+    branches: [test/009-etw-capability]
+permissions:
+  contents: read
+jobs:
+  etw:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build standalone loopback test and ETL metadata decoder (not VPN)
+        shell: pwsh
+        run: dotnet build EtwBench009/EtwBench009.csproj -c Release
+      - name: Run success and peer reset controls, read existing audit, remove own ETL
+        shell: powershell
+        run: |
+          $code=Get-Content .github/scripts/sm009-etw.ps1 -Raw -Encoding UTF8
+          & ([scriptblock]::Create($code))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM009-etw-metadata-evidence
+          path: etw-evidence
