@@ -1,0 +1,107 @@
+name: 007 exact ZIP field acceptance (isolated CI only)
+on:
+  push:
+    branches: [test/007-field-qpc]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49759924178
+          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
+          path: kit
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Validate source artifact and build experimental portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $stock=@{
+            'xray-tun.exe'='7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'
+            'wintun.dll'='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+            'PomogatorVpn.exe'='8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'
+            'PomogatorVpn.dll'='cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'
+            'Core.dll'='36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'
+            'xray.exe'='1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
+          }
+          mkdir evidence,package
+          foreach($n in $stock.Keys){if((Get-FileHash "kit/$n").Hash -ne $stock[$n]){throw "wrong stock $n"}}
+          "STOCK_HASHES_MATCH six files" | Tee-Object -FilePath evidence/build.txt
+          dotnet build src/windows/vpn/app/PomogatorVpn.csproj -c Release -o diag-build
+          if($LASTEXITCODE){throw 'diagnostic client'}
+          Copy-Item kit package/VPN -Recurse
+          Copy-Item diag-build/PomogatorVpn.dll package/VPN/PomogatorVpn.dll -Force
+          foreach($n in $stock.Keys){if($n -ne 'PomogatorVpn.dll' -and (Get-FileHash "package/VPN/$n").Hash -ne $stock[$n]){throw "dependency $n"}}
+          $diag=(Get-FileHash package/VPN/PomogatorVpn.dll).Hash.ToLowerInvariant()
+          if($diag -eq $stock['PomogatorVpn.dll']){throw 'missing diagnostic DLL'}
+          "DIAGNOSTIC_DLL_SHA256 $diag" | Tee-Object -Append -FilePath evidence/build.txt
+          dotnet publish src/Field007/Field007.csproj -r win-x64 -c Release --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o observer-build
+          if($LASTEXITCODE){throw 'observer'}
+          Copy-Item observer-build/Observer007.exe package/
+          Copy-Item src/Field007/START.cmd,src/Field007/README.txt package/
+          mkdir package/RESULTS
+          Copy-Item src/Field007/RESULTS-README.txt package/RESULTS/README.txt
+          Set-Content -Encoding ascii package/commit.txt $env:GITHUB_SHA
+          $manifest=foreach($n in @('PomogatorVpn.exe','PomogatorVpn.dll','Core.dll','xray-tun.exe','wintun.dll','xray.exe')){
+            "$((Get-FileHash "package/VPN/$n").Hash.ToLowerInvariant())  $n"
+          }
+          Set-Content -Encoding ascii package/client-hashes.txt $manifest
+          # Freeze the exact ZIP BEFORE testing. Never repackage the tested payload.
+          Compress-Archive package/* Pomogator-QPC-007-win-x64.zip
+          $ziphash=(Get-FileHash Pomogator-QPC-007-win-x64.zip).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii Pomogator-QPC-007-SHA256.txt "$ziphash  Pomogator-QPC-007-win-x64.zip"
+          "CANDIDATE_ZIP_SHA256 $ziphash" | Tee-Object -Append -FilePath evidence/build.txt
+          Expand-Archive Pomogator-QPC-007-win-x64.zip field-tested
+          function Manifest($folder){
+            $root=(Resolve-Path $folder).Path
+            Get-ChildItem $root -File -Recurse | Where-Object { !$_.FullName.StartsWith((Join-Path $root 'RESULTS')) } | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($root.Length)) $((Get-FileHash $_.FullName).Hash)" }
+          }
+          $original=Manifest package
+          $extracted=Manifest field-tested
+          if(Compare-Object $original $extracted){throw 'ZIP extraction mismatch'}
+          "ZIP_EXTRACTED_HASHES_MATCH files=$($original.Count)" | Tee-Object -Append -FilePath evidence/build.txt
+          Set-Content -Encoding ascii evidence/extracted-manifest.txt $extracted
+      - name: Run both acceptance outcomes on the extracted actual ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          go build -o fixture.exe src/Bench007/fixture.go
+          if($LASTEXITCODE){throw 'TLS fixture'}
+          dotnet build src/Bench007/Bench007.csproj -c Release -o lab
+          if($LASTEXITCODE){throw 'lab'}
+          ./lab/Bench007.exe
+          if($LASTEXITCODE){throw 'field acceptance failed; do not deliver ZIP'}
+          $root=(Resolve-Path field-tested).Path
+          $current=Get-ChildItem $root -File -Recurse | Where-Object { !$_.FullName.StartsWith((Join-Path $root 'RESULTS')) } | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($root.Length)) $((Get-FileHash $_.FullName).Hash)" }
+          if(Compare-Object (Get-Content evidence/extracted-manifest.txt) $current){throw 'tested binaries changed'}
+          $expected=(Get-Content Pomogator-QPC-007-SHA256.txt).Split(' ')[0]
+          if((Get-FileHash Pomogator-QPC-007-win-x64.zip).Hash -ne $expected){throw 'archive changed'}
+          "FIELD_ACCEPTED ZIP_SHA256 $expected" | Tee-Object -Append -FilePath evidence/build.txt
+      - name: Deliver only an accepted ZIP with SHA-256
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pomogator-QPC-007-field-tested
+          path: |
+            Pomogator-QPC-007-win-x64.zip
+            Pomogator-QPC-007-SHA256.txt
+          compression-level: 0
+          if-no-files-found: error
+      - name: Save sanitized test results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SM007-bench-evidence
+          path: evidence/*.txt
+          if-no-files-found: warn
