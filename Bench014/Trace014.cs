@@ -51,8 +51,8 @@ internal static class Trace014{
    return ms[0].Groups[1].Value+" 0xffffffffffffffff 0x5";
   }).ToArray();
   File.WriteAllLines(pf,guids,Encoding.ASCII);
-  Native("logman","create","trace",name,"-pf",pf,"-o",FilePath(dir),"-ct","perf","-nb","64","256","-bs","64","-f","bin","-max","128","-ets");
-  var s=Query(name);if(!Matches(s,name,FilePath(dir))||s.Clock!=1||!s.Zero)throw new IOException("trace identity/clock/loss");
+  Native("logman","create","trace",name,"-pf",pf,"-o",FilePath(dir),"-ct","perf","-nb","64","256","-bs","64","-f","bin","-ets");
+  var s=Query(name);if(!Matches(s,name,FilePath(dir))||s.Clock!=1||!s.Zero)throw new IOException($"trace identity/clock/loss rc={s.Rc} name={s.Name==name} file={s.File==FilePath(dir)} clock={s.Clock} {s.Counts}");
   var info=Native("logman","query",name,"-ets");
   if(!info.Contains(Tcp,StringComparison.OrdinalIgnoreCase)||!control&&!info.Contains(Afd,StringComparison.OrdinalIgnoreCase))throw new IOException("provider ready unconfirmed");
  }
@@ -75,7 +75,7 @@ internal static class Trace014{
     if(File.Exists(FilePath(dir))&&new FileInfo(FilePath(dir)).Length>=125L*1024*1024){capped=true;break;}
    }
    if(!input.IsCompleted||input.Result!="stop")capped=true;
-  }catch(Exception e){result="WORKER_ERROR="+e.GetType().Name;capped=true;}
+  }catch(Exception e){result="WORKER_ERROR="+e.GetType().Name+" "+e.Message;capped=true;}
   finally{
    try{if(Active(dir,name))result+="\n"+StopOwn(dir,name);else result+="\nSTOP_ABSENT="+(Query(name).Rc==4201);}
    catch{result+="\nSTOP_UNCONFIRMED";}
@@ -119,7 +119,8 @@ internal sealed class Recorder:IDisposable{
  public async Task Arm(){
   await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"guard-ready"))&&!Guard.HasExited,"own guard",8000);
   Worker.StandardInput.WriteLine("start");Worker.StandardInput.Flush();
-  await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"ready.txt"))&&!Worker.HasExited,"ETW ready",14000);
+  await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"ready.txt"))||Worker.HasExited,"ETW ready",20000);
+  if(Worker.HasExited)throw new IOException("ETW worker terminated: "+WorkerReport.Replace("\r","").Replace("\n"," | "));
   var a=File.ReadAllText(Path.Combine(Dir,"ready.txt")).Split(' ');
   ReadyQpc=long.Parse(a[0],CultureInfo.InvariantCulture);
   if(long.Parse(a[1])!=Stopwatch.Frequency||!Active)throw new IOException("ready provenance");

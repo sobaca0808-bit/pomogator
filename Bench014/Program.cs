@@ -219,7 +219,7 @@ class Program {
    if(observer is {HasExited:false}){
     try{observer.StandardInput.WriteLine("cancel");observer.StandardInput.Flush();observer.WaitForExit(20000);}catch{}
    }
-   rec?.Dispose();
+   if(rec!=null){rec.Dispose();Log("CLEANUP_ETW "+rec.WorkerReport.Replace("\r","").Replace("\n"," | ")+" GUARD "+rec.GuardReport.Replace("\r","").Replace("\n"," | "));}
    if(foreignStarted&&foreignDir!=null&&foreignName!=null&&Trace014.Active(foreignDir,foreignName)){
     try{Trace014.StopOwn(foreignDir,foreignName);File.Delete(Trace014.FilePath(foreignDir));}catch{}
    }
