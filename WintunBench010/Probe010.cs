@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 record TunIdentity(Guid Id,int Index,string Source);
-record Flow(string Label,int Pid,string Session,int If,string Source,int LocalPort,string Remote,int RemotePort,long Handle,long Start,long Connected,long ReadBegin,long ReadEnd,long End,int Bytes,int Error,bool OwnerVerified,bool RouteAtRead,bool ResponseMatch);
+record Flow(string Label,int Pid,string Session,int If,string Source,int LocalPort,string Remote,int RemotePort,long Handle,long Start,long Connected,long ReadBegin,long ReadEnd,long End,int Bytes,int Error,bool OwnerVerified,bool RouteAtRead,bool ResponseMatch,long Created,long BindBegin,long BindEnd,long ConnectBegin,long Closed,int BindRequestedPort);
 record Controls(long Frequency,int PeerPid,long Begin,long End,List<Flow> Flows);
 static class Probe010 {
  [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint dst,out uint idx);
@@ -32,34 +32,38 @@ static class Probe010 {
   var expected=new TunIdentity(Guid.ParseExact(args[1],"N"),int.Parse(args[2]),args[3]);
   string file=args[4];int peerPid=int.Parse(args[5]);var flows=new List<Flow>();long startAll=Q();
   try{
-   foreach(var label in new[]{"success","peer_reset"}){
+   foreach(var label in new[]{"success"}){
     Verify(expected);var source=IPAddress.Parse(expected.Source);long start=Q();
     using var sock=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){ReceiveTimeout=2600,SendTimeout=2600,NoDelay=true};
+    long created=Q();long h=sock.Handle.ToInt64();
     sock.SetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31,IPAddress.HostToNetworkOrder(expected.Index));
     int reported=(int)sock.GetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31)!;
     int networkOrder=IPAddress.HostToNetworkOrder(expected.Index);
     Console.WriteLine($"INTERFACE_OPTION {label} wanted={expected.Index} network_order={networkOrder} readback={reported}");
     if(reported!=expected.Index&&reported!=networkOrder)throw new IOException("interface option mismatch");
-    sock.Bind(new IPEndPoint(source,0));int lp=((IPEndPoint)sock.LocalEndPoint!).Port;long h=sock.Handle.ToInt64();
+    long bindBegin=Q();sock.Bind(new IPEndPoint(source,0));long bindEnd=Q();int lp=((IPEndPoint)sock.LocalEndPoint!).Port;
+    if(lp<=0||!sock.LocalEndPoint!.Equals(new IPEndPoint(source,lp)))throw new IOException("auto bind not confirmed");
+    long connectBegin=Q();
     using(var ct=new CancellationTokenSource(2500))await sock.ConnectAsync(new IPEndPoint(Target,Peer.TargetPort),ct.Token);
     long connected=Q();Verify(expected);
     if(!sock.LocalEndPoint!.Equals(new IPEndPoint(source,lp))||!sock.RemoteEndPoint!.Equals(new IPEndPoint(Target,Peer.TargetPort))||!Owner(source,lp))throw new IOException("socket tuple/owner not confirmed");
     Console.WriteLine($"INTERNAL {label} session={expected.Id:N} IF={expected.Index} pid={Environment.ProcessId} {source}:{lp}->{Target}:{Peer.TargetPort} established_owner=True QPC={connected}");
-    var token=Encoding.ASCII.GetBytes(label=="success"?"SM010-S!":"SM010-R!");
+    var token=Encoding.ASCII.GetBytes("SM010-S!");
     if(sock.Send(token)!=token.Length)throw new IOException("control send");
     byte[] b=new byte[1];long readBegin=Q(),readEnd;int bytes=0,error=0;bool matches=false;
     try{bytes=sock.Receive(b);readEnd=Q();matches=bytes==1&&b[0]==0x43;}
     catch(SocketException e){readEnd=Q();error=e.NativeErrorCode;}
     bool routeAtRead=Current()==expected;
-    long end=Q();sock.Close();
-    flows.Add(new(label,Environment.ProcessId,expected.Id.ToString("N"),expected.Index,expected.Source,lp,Target.ToString(),Peer.TargetPort,h,start,connected,readBegin,readEnd,end,bytes,error,true,routeAtRead,matches));
+    long end=Q();sock.Close();long closed=Q();
+    flows.Add(new(label,Environment.ProcessId,expected.Id.ToString("N"),expected.Index,expected.Source,lp,Target.ToString(),Peer.TargetPort,h,start,connected,readBegin,readEnd,end,bytes,error,true,routeAtRead,matches,created,bindBegin,bindEnd,connectBegin,closed,0));
+    Console.WriteLine($"AUTO_BIND handle={h} requested_port=0 actual_port={lp} create_begin={start} created={created} bind_begin={bindBegin} bind_end={bindEnd} connect_begin={connectBegin} connect_end={connected} close_begin={end} closed={closed}");
     Console.WriteLine($"READ_CONTROL {label} port={lp} qpc_begin={readBegin} qpc_end={readEnd} freq={Stopwatch.Frequency} bytes={bytes} socket_error={error} response_matches={matches} route_at_read={routeAtRead}");
     File.WriteAllText(file,JsonSerializer.Serialize(new Controls(Stopwatch.Frequency,peerPid,startAll,Q(),flows),new JsonSerializerOptions{WriteIndented=true}));
     if(!routeAtRead)throw new IOException("Wintun gone at read");
     if(label=="success"&&!matches)throw new IOException("first control failed; stop");
     await Task.Delay(250);
    }
-   return 0; // Actual reset/EOF outcome is evaluated from ETW, not forced into success.
+   return 0; // One successful control, no repeat.
   }catch(Exception e){Console.WriteLine("PROBE_INCOMPLETE "+e.GetType().Name+" "+e.Message);return 3;}
   finally{File.WriteAllText(file,JsonSerializer.Serialize(new Controls(Stopwatch.Frequency,peerPid,startAll,Q(),flows),new JsonSerializerOptions{WriteIndented=true}));}
  }

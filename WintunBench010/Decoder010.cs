@@ -2,92 +2,97 @@ using Microsoft.Diagnostics.Tracing;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-record Row010(string Provider,int Id,string Name,int Pid,long Qpc,Dictionary<string,string> Fields,bool Undecoded);
+
+record Meta011(string Name,string Type,string? Raw,string? Hex,string? Decoded);
+record Afd011(int Id,int Version,string Name,int HeaderPid,int HeaderTid,long Qpc,bool Undecoded,List<Meta011> Fields);
+record Tcp011(int Id,string Name,int Pid,long Qpc,Dictionary<string,string> Fields);
 static class Decoder010{
- static bool Interesting(string n)=>Regex.IsMatch(n,@"(?i)addr|port|(^|_)pid|process|endpoint|socket|tcb|connection|connid|flow|status|error|reason|length|size|bytes|state|flags|seq|ack|direction|layer|filter|activity|(^|_)id$|result|operation|protocol|counter|count|length|receive|send|family|code|rcv|snd|enter|exit|delivery|request|seqno|thflags|num|segment");
- static string SafeValue(TraceEvent e,int i,string name){
+ const string TCP="Microsoft-Windows-TCPIP",AFD="Microsoft-Windows-Winsock-AFD";
+ // Only structured address/port and socket/event identity metadata, never traffic contents,
+ // credentials, paths, arbitrary string or packet buffers.
+ static bool Address(string n)=>Regex.IsMatch(n,@"(?i)^(address|addr|localaddress|remoteaddress|localsockaddr|remotesockaddr|sockaddr|sourceaddress|destinationaddress|srcaddr|dstaddr|localaddr|remoteaddr|peeraddress|bindaddress|connectaddress|ipaddress|ipv4address|ipv6address|sourceaddr|destaddr|transportaddress|localendpointaddress|remoteendpointaddress|address[12])$");
+ static bool Meta(string n)=>Address(n)||Regex.IsMatch(n,@"(?i)port|addr(length|family|type|size)|endpoint|handle|socket|fileobject|(^|_)pid|processid|processstartkey|threadid|(^|_)tid|tcb|connection|connid|status|error|reason|flags|operation|protocol|family|request|(^|_)id$|^type$|^length$|^size$|^numbytes$|^bufferlength$|^bytes$|^count$|^state$");
+ static string? IPv4(byte[] b)=>b.Length>=8&&b[0]==2&&b[1]==0?$"{new IPAddress(b.AsSpan(4,4))}:{(b[2]<<8)|b[3]}":null;
+ static Meta011 Field(TraceEvent e,int i,string n){
   try{
    object? v=e.PayloadValue(i);
-   if(v==null)return "null";
+   string type=v?.GetType().FullName??"null";
+   if(v==null)return new(n,type,null,null,null);
+   bool allowed=Meta(n)&&!Regex.IsMatch(n,@"(?i)path|image|command|payload|userdata|packet|content|secret|key(?!$)|name$|^buffer$");
+   // ProcessStartKey is an identifier, not connection material.
+   if(n.Equals("ProcessStartKey",StringComparison.OrdinalIgnoreCase))allowed=true;
+   if(!allowed)return new(n,type,null,null,null);
    if(v is byte[] b){
-    // Decode only the structured endpoint field, never packet/user payload.
-    if(Regex.IsMatch(name,"(?i)addr|endpoint")&&b.Length>=8&&b[0]==2&&b[1]==0){
-     int port=(b[2]<<8)|b[3];var ip=new IPAddress(b.AsSpan(4,4));return $"{ip}:{port}";
-    }
-    if(Regex.IsMatch(name,"(?i)addr|endpoint")&&b.Length==4)return new IPAddress(b).ToString();
-    return $"<binary:{b.Length}>";
+    if(!Address(n)||b.Length>128)return new(n,type,null,null,null);
+    return new(n,type,null,Convert.ToHexString(b),IPv4(b));
    }
-   if(v is Array ar)return $"<array:{ar.Length}>";
-   string s=Convert.ToString(v,CultureInfo.InvariantCulture)??"";
-   if(s.Length>200)return "<long>";
-   // Only numeric/address/identifier/status fields from the controlled flow. Never export app paths or data.
-   if(Regex.IsMatch(name,@"(?i)path|name|image|command|payload|buffer|data(?!length|size)|data$")&&!Regex.IsMatch(name,"(?i)length|size|bytes"))return "<redacted>";
-   return s.Replace("\r"," ").Replace("\n"," ");
-  }catch{return "<decode-error>";}
+   if(v is Array ar){
+    if(!Address(n)||ar.Length>128)return new(n,type,null,null,null);
+    if(ar.Cast<object>().Any(x=>x is not (byte or sbyte or short or ushort or int or uint or long or ulong)))return new(n,type,null,null,null);
+    return new(n,type,string.Join(",",ar.Cast<object>().Select(x=>Convert.ToString(x,CultureInfo.InvariantCulture))),null,null);
+   }
+   if(v is string s){
+    if(!Address(n)&&!Regex.IsMatch(n,@"(?i)port"))return new(n,type,null,null,null);
+    if(s.Length>200||!Regex.IsMatch(s,@"^[0-9A-Fa-fxX.:\[\]()% ,\-]+$"))return new(n,type,null,null,null);
+    return new(n,type,s,null,null);
+   }
+   if(v is IPAddress or IPEndPoint)return Address(n)?new(n,type,v.ToString(),null,null):new(n,type,null,null,null);
+   if(v is byte or sbyte or short or ushort or int or uint or long or ulong or IntPtr or UIntPtr or bool||v.GetType().IsEnum)
+    return new(n,type,Convert.ToString(v,CultureInfo.InvariantCulture),null,null);
+   return new(n,type,null,null,null);
+  }catch{return new(n,"decode-error",null,null,null);}
  }
-
- static string F(Row010 r,string key)=>r.Fields.TryGetValue(key,out var v)?v:"";
- static long N(Row010 r,string key)=>long.TryParse(F(r,key),out long n)?n:long.MinValue;
- static bool Is(Row010 r,string p,int id)=>r.Provider==p&&r.Id==id;
- const string TCP="Microsoft-Windows-TCPIP",AFD="Microsoft-Windows-Winsock-AFD";
- static bool Tuple(Row010 r,string a,string b)=>F(r,"LocalAddress")==a&&F(r,"RemoteAddress")==b||F(r,"LocalSockAddr")==a&&F(r,"RemoteSockAddr")==b;
- static string StatusHex(Row010 r,string field)=>N(r,field)==long.MinValue?"UNKNOWN":"0x"+unchecked((uint)N(r,field)).ToString("X8");
+ static string F(Tcp011 r,string k)=>r.Fields.TryGetValue(k,out var v)?v:"";
+ static long N(Tcp011 r,string k)=>long.TryParse(F(r,k),out var n)?n:long.MinValue;
+ static bool Tuple(Tcp011 r,string a,string b)=>F(r,"LocalAddress")==a&&F(r,"RemoteAddress")==b||F(r,"LocalSockAddr")==a&&F(r,"RemoteSockAddr")==b;
  public static int Run(string etl,string controlsPath,string peersPath,string providersPath,string dest){
   var c=JsonSerializer.Deserialize<Controls>(File.ReadAllText(controlsPath))!;
   var peers=JsonSerializer.Deserialize<List<Peer.PeerMark>>(File.ReadAllText(peersPath))!;
   var wanted=File.ReadAllLines(providersPath).Select(l=>l.Split('|')).Where(x=>x.Length==2).ToDictionary(x=>Guid.Parse(x[1]),x=>x[0]);
-  var rows=new List<Row010>();
+  var f=c.Flows.SingleOrDefault();
+  var report=new List<string>();
+  void L(string s){report.Add(s);Console.WriteLine(s);}
+  var afd=new List<Afd011>();var tcp=new List<Tcp011>();var counts=new Dictionary<string,int>();var unds=new Dictionary<string,int>();bool capped=false;
   using var src=new ETWTraceEventSource(etl);
   void Capture(TraceEvent e,bool und){
-    if(!wanted.TryGetValue(e.ProviderGuid,out var prov))return;if(rows.Count>=500000)throw new IOException("event cap; incomplete");
-    var names=e.PayloadNames??Array.Empty<string>();var vals=new Dictionary<string,string>();
-    for(int i=0;i<names.Length;i++)if(Interesting(names[i]))vals[names[i]]=SafeValue(e,i,names[i]);
-    rows.Add(new(prov,(int)e.ID,e.EventName,e.ProcessID,e.TimeStampQPC,vals,und));
+    if(!wanted.TryGetValue(e.ProviderGuid,out var prov))return;
+    counts[prov]=counts.GetValueOrDefault(prov)+1;
+    if(und)unds[prov]=unds.GetValueOrDefault(prov)+1;
+    // Keep an explicit 10ms margin around actual socket creation through close return.
+    // No endpoint, PID, event ID or address filters are applied to AFD here.
+    if(f==null||e.TimeStampQPC<f.Start-c.Frequency/100||e.TimeStampQPC>f.Closed+c.Frequency/100)return;
+    if(afd.Count+tcp.Count>=10000){capped=true;return;}
+    var fields=new List<Meta011>();var names=e.PayloadNames??Array.Empty<string>();
+    for(int i=0;i<names.Length;i++)fields.Add(Field(e,i,names[i]));
+    if(prov==AFD)afd.Add(new((int)e.ID,(int)e.Version,e.EventName,e.ProcessID,e.ThreadID,e.TimeStampQPC,und,fields));
+    if(prov==TCP){
+     var vals=new Dictionary<string,string>();
+     foreach(var m in fields){var val=m.Decoded??m.Raw;if(val!=null)vals[m.Name]=val;}
+     tcp.Add(new((int)e.ID,e.EventName,e.ProcessID,e.TimeStampQPC,vals));
+    }
   }
   src.Dynamic.All+=e=>Capture(e,false);src.UnhandledEvents+=e=>Capture(e,true);
-  bool ok=src.Process();var report=new List<string>();
-  void L(string s){report.Add(s);Console.WriteLine(s);}
-  L($"DECODE_COMPLETE={ok} ETL_FINAL_EVENTS_LOST={src.EventsLost} ROWS={rows.Count} QPC_FREQ={c.Frequency}");
-  foreach(var provider in wanted.Values)L($"PROVIDER {provider} events={rows.Count(x=>x.Provider==provider)} unhandled={rows.Count(x=>x.Provider==provider&&x.Undecoded)}");
-  bool successProof=false,resetProof=false;
-  foreach(var f in c.Flows){
+  bool ok=src.Process();
+  var path=Path.Combine(Path.GetDirectoryName(dest)!,"afd-before-endpoint.json");
+  File.WriteAllText(path,JsonSerializer.Serialize(afd.OrderBy(r=>r.Qpc),new JsonSerializerOptions{WriteIndented=true}));
+  L($"DECODE_COMPLETE={ok} ETL_FINAL_EVENTS_LOST={src.EventsLost} QPC_FREQ={c.Frequency} WINDOW_CAPPED={capped}");
+  foreach(var provider in wanted.Values)L($"PROVIDER {provider} events={counts.GetValueOrDefault(provider)} unhandled={unds.GetValueOrDefault(provider)}");
+  L($"AFD_PREFILTER_COUNT={afd.Count} TCP_WINDOW_COUNT={tcp.Count} FILTER=QPC_ONLY NO_PID_OR_ENDPOINT_FILTER=True");
+  bool success=false;
+  if(f!=null){
+   L($"WINDOW qpc_min={f.Start-c.Frequency/100} qpc_max={f.Closed+c.Frequency/100} CREATE=[{f.Start},{f.Created}] BIND=[{f.BindBegin},{f.BindEnd}] CONNECT=[{f.ConnectBegin},{f.Connected}] READ=[{f.ReadBegin},{f.ReadEnd}] CLOSE=[{f.End},{f.Closed}]");
    string local=$"{f.Source}:{f.LocalPort}",remote=$"{f.Remote}:{f.RemotePort}";
-   var w=rows.Where(r=>r.Qpc>=f.Start-c.Frequency/100&&r.Qpc<=f.End+c.Frequency/10).ToArray();
-   var tcbs=w.Where(x=>Is(x,TCP,1033)&&Tuple(x,local,remote)&&N(x,"ProcessId")==f.Pid&&N(x,"Status")==0).Select(x=>F(x,"Tcb")).Where(x=>x!="").Distinct().ToArray();
-   var binds=w.Where(x=>Is(x,AFD,1030)&&x.Pid==f.Pid&&F(x,"Address")==local&&N(x,"Status")==0).Select(x=>F(x,"Endpoint")).Distinct().ToArray();
-   var eps=binds.Where(ep=>w.Any(x=>Is(x,AFD,1018)&&x.Pid==f.Pid&&F(x,"Address")==remote&&F(x,"Endpoint")==ep&&N(x,"Status")==0)).ToArray();
-   var peer=peers.SingleOrDefault(p=>p.Label==f.Label);
-   string tcb=tcbs.Length==1?tcbs[0]:"",endpoint=eps.Length==1?eps[0]:"";
-   bool linked=tcb!=""&&endpoint!=""&&f.OwnerVerified&&f.RouteAtRead;
-   L($"MATCH {f.Label} INTERNAL {local}->{remote} PID={f.Pid} session={f.Session} IF={f.If} TCB={tcb} AFD_ENDPOINT={endpoint} TCB_count={tcbs.Length} Endpoint_count={eps.Length} OWNER={f.OwnerVerified} ROUTE={f.RouteAtRead} LINKED={linked}");
-   L($"APP {f.Label} read_begin={f.ReadBegin} read_end={f.ReadEnd} bytes={f.Bytes} error={f.Error} response={f.ResponseMatch}");
-   if(peer!=null)L($"PEER {f.Label} {peer.Local}->{peer.Remote} peer_pid={peer.Pid} action={peer.Action} QPC=[{peer.ActionBegin},{peer.ActionEnd}] (SEPARATE relay tuple)");
-   var related=w.Where(r=>(tcb!=""&&r.Provider==TCP&&F(r,"Tcb")==tcb)||(endpoint!=""&&r.Provider==AFD&&F(r,"Endpoint")==endpoint)||r.Provider==TCP&&Tuple(r,local,remote)).OrderBy(r=>r.Qpc).ToArray();
-   void Emit(Row010 r,string tag){
-    L($"EVENT {f.Label} {tag} {r.Provider} id={r.Id} {r.Name} header_pid={r.Pid} qpc={r.Qpc} relative_read_ms={(r.Qpc-f.ReadEnd)*1000.0/c.Frequency:F4} | {string.Join(" | ",r.Fields.Select(x=>x.Key+"="+x.Value))}");
-   }
-   foreach(var r in related.Where(r=>r.Provider==TCP&&new[]{1002,1031,1033,1038,1039,1040,1051,1074,1156,1157,1158,1171,1176,1184,1214,1330,1479,1601,1602,1603}.Contains(r.Id)||r.Provider==AFD&&new[]{1000,1001,1002,1004,1017,1018,1030,1032,3003,3006}.Contains(r.Id)))Emit(r,"INTERNAL");
-   if(peer!=null){
-    foreach(var r in rows.Where(r=>r.Provider==TCP&&Tuple(r,peer.Local,peer.Remote)&&r.Qpc>=peer.ActionBegin-c.Frequency/20&&r.Qpc<=peer.ActionEnd+c.Frequency/10&&new[]{1039,1040,1479,1214,1038}.Contains(r.Id)))Emit(r,"RELAY_NOT_INTERNAL");
-   }
-   var beforeRead=related.Where(r=>r.Qpc>=f.ReadBegin&&r.Qpc<=f.ReadEnd).ToArray();
-   var afterPeer=peer==null?Array.Empty<Row010>():beforeRead.Where(r=>r.Qpc>=peer.ActionBegin).ToArray();
-   var deliver=afterPeer.Where(r=>r.Provider==TCP&&r.Id is 1157 or 1158&&N(r,"Length")>0&&N(r,"RequestStatus")==0).ToArray();
-   var data=afterPeer.Where(r=>r.Provider==TCP&&(r.Id==1602&&N(r,"NumBytes")>0||r.Id==1074&&N(r,"NumBytes")>0)).ToArray();
-   var readOk=afterPeer.Where(r=>Is(r,AFD,1004)&&N(r,"BufferLength")>0&&N(r,"Status")==0).ToArray();
-   var rst=beforeRead.Where(r=>Is(r,TCP,1184)&&Tuple(r,local,remote)).ToArray();
-   var abort=beforeRead.Where(r=>Is(r,AFD,1032)).ToArray();
-   var readReset=beforeRead.Where(r=>Is(r,AFD,1004)&&StatusHex(r,"Status")=="0xC000020D").ToArray();
-   var fin=beforeRead.Where(r=>Is(r,TCP,1176)||Is(r,TCP,1601)&&N(r,"ThFlags")>=0&&(N(r,"ThFlags")&1)!=0).ToArray();
-   var peerRST=peer==null?Array.Empty<Row010>():rows.Where(r=>Is(r,TCP,1479)&&Tuple(r,peer.Local,peer.Remote)&&r.Qpc>=peer.ActionBegin-c.Frequency/100&&r.Qpc<=peer.ActionEnd+c.Frequency/20).ToArray();
-   // An exact TCB/AFD identity and positive completion in both layers is required.
-   if(f.Label=="success")successProof=linked&&f.ResponseMatch&&f.Bytes==1&&peer?.Action=="SEND"&&deliver.Length>0&&data.Length>0&&readOk.Length>0;
-   if(f.Label=="peer_reset")resetProof=linked&&f.Error==10054&&peer?.Action=="LINGER0_CLOSE"&&peerRST.Length>0&&rst.Length>0&&abort.Length>0&&readReset.Length>0&&rst.Min(x=>x.Qpc)<=readReset.Max(x=>x.Qpc);
-   L($"PROOF {f.Label} linked={linked} TCP_DATA={data.Length} TCP_DELIVERY={deliver.Length} AFD_READ_OK={readOk.Length} RELAY_RST_SEND={peerRST.Length} INTERNAL_RST_RECEIVED={rst.Length} AFD_ABORT={abort.Length} AFD_READ_RESET={readReset.Length} INTERNAL_FIN={fin.Length}");
-   if(rst.Length>0)L($"RST_BEFORE_APP_ERROR {f.Label} delta_ms={(f.ReadEnd-rst.Min(x=>x.Qpc))*1000.0/c.Frequency:F4}");
+   L($"APP {local}->{remote} PID={f.Pid} HANDLE={f.Handle} BIND_REQUESTED_PORT={f.BindRequestedPort} ACTUAL_LOCAL_PORT={f.LocalPort} IF={f.If} SESSION={f.Session} OWNER={f.OwnerVerified} ROUTE={f.RouteAtRead} BYTES={f.Bytes} ERROR={f.Error} MATCH={f.ResponseMatch}");
+   var con=tcp.Where(x=>x.Id==1033&&Tuple(x,local,remote)&&N(x,"ProcessId")==f.Pid&&N(x,"Status")==0&&x.Qpc>=f.ConnectBegin&&x.Qpc<=f.Connected).ToArray();
+   var tcbs=con.Select(x=>F(x,"Tcb")).Where(x=>x!="").Distinct().ToArray();
+   foreach(var x in con)L($"TCP_MATCH {x.Name} id={x.Id} QPC={x.Qpc} HEADER_PID={x.Pid} "+string.Join(" | ",x.Fields.Select(y=>y.Key+"="+y.Value)));
+   foreach(var x in tcp.Where(x=>tcbs.Length==1&&F(x,"Tcb")==tcbs[0]&&x.Qpc>=f.ConnectBegin&&x.Qpc<=f.ReadEnd&&(x.Id==1156||x.Id==1158||x.Id==1602||x.Id==1074)))L($"TCP_DATA {x.Name} id={x.Id} QPC={x.Qpc} "+string.Join(" | ",x.Fields.Select(y=>y.Key+"="+y.Value)));
+   L($"AFD_APP_HEADER_CANDIDATES={afd.Count(x=>x.HeaderPid==f.Pid)} (diagnostic only; must not use PID alone)");
+   foreach(var a in afd.Where(x=>x.HeaderPid==f.Pid).Take(100))L($"AFD_CANDIDATE id={a.Id} v={a.Version} {a.Name} QPC={a.Qpc} PID={a.HeaderPid} TID={a.HeaderTid} "+string.Join(" | ",a.Fields.Select(x=>$"{x.Name}[{x.Type}]={x.Raw??x.Hex??"(not exported)"}{(x.Decoded!=null?" -> "+x.Decoded:"")}")));
+   success=c.Flows.Count==1&&peers.Count==1&&peers[0].Action=="SEND"&&f.Bytes==1&&f.Error==0&&f.ResponseMatch&&f.OwnerVerified&&f.RouteAtRead&&f.BindRequestedPort==0&&f.LocalPort>0&&tcbs.Length==1;
   }
-  L($"FINAL SUCCESS_PROOF={successProof} RESET_PROOF={resetProof} CONTROL_COUNT={c.Flows.Count} PEER_COUNT={peers.Count}");
+  L($"CONTROL_SUCCESS={success} AFD_LINK_EVALUATION=OFFLINE_REQUIRED (capture success does not prove binding)");
   File.WriteAllLines(dest,report);
-  return ok&&src.EventsLost==0&&successProof&&resetProof&&c.Flows.Count==2&&peers.Count==2?0:6;
+  return ok&&!capped&&src.EventsLost==0&&success&&afd.Count>0?0:6;
  }
 }

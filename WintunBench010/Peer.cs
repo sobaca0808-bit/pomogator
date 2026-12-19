@@ -20,14 +20,13 @@ internal static class Peer{
  public record PeerMark(string Label,string Local,string Remote,int Pid,long ActionBegin,long ActionEnd,string Action,int Bytes);
  public static void Clean(){try{Relay?.Stop();Data?.Stop();}catch{} if(Cover is {HasExited:false}){Cover.Kill();Cover.WaitForExit(3000);}Cover?.Dispose();}
  static async Task ServeData(TcpListener listener){
-  for(int n=0;n<2;n++){
+  for(int n=0;n<1;n++){
    using var c=await listener.AcceptTcpClientAsync();c.NoDelay=true;c.ReceiveTimeout=4000;
    using var timeout=new CancellationTokenSource(4500);var stream=c.GetStream();var token=new byte[8];await stream.ReadExactlyAsync(token,timeout.Token);
-   string key=System.Text.Encoding.ASCII.GetString(token);string label=key=="SM010-S!"?"success":key=="SM010-R!"?"peer_reset":throw new IOException("unexpected test marker");
+   string key=System.Text.Encoding.ASCII.GetString(token);string label=key=="SM010-S!"?"success":throw new IOException("unexpected test marker");
    string local=c.Client.LocalEndPoint!.ToString()!,remote=c.Client.RemoteEndPoint!.ToString()!;
    await Task.Delay(170,timeout.Token);long q1,q2;int bytes=0;string action;
-   if(label=="success"){q1=Stopwatch.GetTimestamp();bytes=c.Client.Send(new byte[]{0x43});q2=Stopwatch.GetTimestamp();action="SEND";}
-   else{c.Client.LingerState=new LingerOption(true,0);q1=Stopwatch.GetTimestamp();c.Client.Close();q2=Stopwatch.GetTimestamp();action="LINGER0_CLOSE";}
+   q1=Stopwatch.GetTimestamp();bytes=c.Client.Send(new byte[]{0x43});q2=Stopwatch.GetTimestamp();action="SEND";
    lock(Marks){Marks.Add(new(label,local,remote,Environment.ProcessId,q1,q2,action,bytes));}
    Program.Log($"PEER_CONTROL {label} {local}->{remote} pid={Environment.ProcessId} action={action} qpc_begin={q1} qpc_end={q2} bytes={bytes}");
    if(label=="success"){await Task.Delay(220,timeout.Token);try{c.Client.Shutdown(SocketShutdown.Both);}catch{}}
