@@ -1,0 +1,67 @@
+name: 010 published 007 Wintun TCPIP AFD controlled success and peer reset
+on:
+  push:
+    branches: [test/010-wintun-etw]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wintun:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50191160478
+          name: Pomogator-QPC-007-field-tested
+          path: downloaded
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Verify and extract exact published ZIP without rebuilding
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip='downloaded/Pomogator-QPC-007-win-x64.zip'
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          New-Item evidence -ItemType Directory -Force | Out-Null
+          "INNER_ZIP SHA256=$hash" | Tee-Object -FilePath evidence/archive.txt
+          if($hash -ne '3daff9ed169dff3afc07aadfd282639ef7d48b4b0520a3f0baa8b0be80e1bbff'){throw 'wrong ZIP'}
+          Expand-Archive $zip field-tested
+          $root=(Resolve-Path field-tested).Path
+          $manifest=Get-ChildItem $root -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName.Substring($root.Length))|$((Get-FileHash $_.FullName).Hash)"}
+          Set-Content -Encoding ascii "$env:RUNNER_TEMP/SM010-manifest.txt" $manifest
+          "EXTRACTED=$($manifest.Count) source_commit=$((Get-Content field-tested/commit.txt -Raw).Trim())" | Tee-Object -Append -FilePath evidence/archive.txt
+      - name: Build only independent test fixture and ETW decoder
+        shell: pwsh
+        run: |
+          go build -o fixture.exe Bench007/fixture.go
+          if($LASTEXITCODE){throw 'fixture build'}
+          dotnet build WintunBench010/WintunBench010.csproj -c Release
+      - name: Run one Wintun session with both controls and QPC ETW
+        shell: powershell
+        run: |
+          $code=Get-Content .github/scripts/sm010-etw.ps1 -Raw -Encoding UTF8
+          & ([scriptblock]::Create($code))
+      - name: Check that the already published package remains byte-identical
+        if: always()
+        shell: pwsh
+        run: |
+          if(!(Test-Path field-tested)){throw 'no archive extracted'}
+          $root=(Resolve-Path field-tested).Path
+          $current=Get-ChildItem $root -File -Recurse | Sort-Object FullName | ForEach-Object {"$($_.FullName.Substring($root.Length))|$((Get-FileHash $_.FullName).Hash)"}
+          $same=!(Compare-Object (Get-Content "$env:RUNNER_TEMP/SM010-manifest.txt") $current)
+          $sha=(Get-FileHash downloaded/Pomogator-QPC-007-win-x64.zip).Hash.ToLowerInvariant()
+          "EXTRACTED_FILES_UNCHANGED=$same ZIP_SHA256=$sha" | Tee-Object -Append -FilePath evidence/archive.txt
+          if(!$same -or $sha -ne '3daff9ed169dff3afc07aadfd282639ef7d48b4b0520a3f0baa8b0be80e1bbff'){throw 'kit changed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM010-wintun-etw-evidence
+          path: |
+            evidence/*.txt
+            evidence/*.json
