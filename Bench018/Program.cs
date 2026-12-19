@@ -94,6 +94,7 @@ class Program {
  static bool Alive(int pid){try{using var p=Process.GetProcessById(pid);return !p.HasExited;}catch{return false;}}
  static async Task<int> Main(string[] args){
   Console.OutputEncoding=Encoding.UTF8;ThreadPool.SetMinThreads(16,16);
+  if(args.Length==5&&args[0]=="--offline-test-020")return Offline020.Run(args[1],args[2],args[3],args[4]);
   if(args.Length==4&&args[0]=="--offline-test")return Offline018.Run(args[1],args[2],args[3]);
   if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 3;
   if(args.Length>0){

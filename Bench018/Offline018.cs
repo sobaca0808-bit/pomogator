@@ -24,7 +24,8 @@ internal static class Offline018 {
   public Alias018 Aliases=new(); public Probe018 P; public List<Event018> A=new(),T=new();
   public Fixture(){
    P=Core018.Parse(Input(),Aliases,1234,0,S.Id);
-   Add(A,"AfdCreate/Open",101000,("Endpoint",100UL),("ProcessId",1234u),("AddressFamily",2),("SocketType",1),("Protocol",6),("Status",0),("EnterExit",0));
+   Add(A,"AfdCreate/Open",101000,("Endpoint",100UL),("ProcessId",1234u),("AddressFamily",2),("SocketType",1),("Protocol",6),("Process",456UL),("Status",0),("EnterExit",0));
+   Add(A,"AfdCreate/Open",101100,("Endpoint",100UL),("ProcessId",1234u),("AddressFamily",0),("SocketType",0),("Protocol",0),("Process",456UL),("Status",0),("EnterExit",1));
    Add(A,"AfdBindWithAddress/Open",102000,("Endpoint",100UL),("Address",Sa("192.0.2.10",0)),("Status",0),("EnterExit",0));
    Add(A,"AfdBindWithAddress/Open",103000,("Endpoint",100UL),("Address",Sa("192.0.2.10",63437)),("Status",0),("EnterExit",1));
    Add(A,"AfdConnectWithAddress/Bound",104000,("Endpoint",100UL),("Address",Sa("198.51.100.8",443)),("Status",0),("EnterExit",0));
@@ -59,7 +60,7 @@ internal static class Offline018 {
   Check("separate identifier namespaces and equivalent integer encodings",Decoder018.Sanitize(a,"Tcb",-2L).Value==Decoder018.Sanitize(a,"Tcb",0xfffffffffffffffeUL).Value&&Decoder018.Sanitize(a,"Tcb","0xfffffffffffffffe").Value==Decoder018.Sanitize(a,"Tcb",-2L).Value&&Decoder018.Sanitize(a,"Endpoint",-2L).Value!=Decoder018.Sanitize(a,"Tcb",-2L).Value);
   Check("truncated sockaddr rejected",a.Sockaddr(Sa("192.0.2.10",443)[..7])==null);
   var b=new Fixture();var positive=b.Run();
-  Check("complete synthetic chain with correct NumBytes, not Length; read QPC not fabricated",positive.Passed&&positive.AfdBytes==1265&&positive.AppReadQpc==null&&Core018.J(positive.TcpEvidence).Contains("\"num_bytes\":\"1265\"")&&Core018.J(positive.TcpEvidence).Contains("\"length_field\":\"4096\""));
+  Check("complete synthetic chain with correct NumBytes, not Length; read QPC not fabricated",positive.Passed&&positive.AfdBytes==1265&&positive.CreateDoneQpc==101100&&positive.AfdReadQpc==110000&&positive.AppReadQpc==null&&Core018.J(positive.TcpEvidence).Contains("\"num_bytes\":\"1265\"")&&Core018.J(positive.TcpEvidence).Contains("\"length_field\":\"4096\""));
   Trial("missing original probe report",f=>f.P=Core018.Parse(null,f.Aliases,1234,null,f.S.Id),"PROBE_REPORT_MISSING");
   Trial("missing send evidence",f=>f.P=Core018.Parse(Regex.Replace(Input(),@"(?m)^SEND .*\n",""),f.Aliases,1234,0,f.S.Id),"REQUEST_SEND_UNCONFIRMED");
   Trial("explicit no request",f=>f.P=Core018.Parse(Input().Replace("REQUEST_COUNT=1 TLS_HELLO_COUNT=1 AUTHORIZED=1","REQUEST_COUNT=0 TLS_HELLO_COUNT=0 AUTHORIZED=0"),f.Aliases,1234,0,f.S.Id),"REQUEST_NOT_SENT");
@@ -72,6 +73,22 @@ internal static class Offline018 {
   Trial("receive after close",f=>{int i=f.A.FindLastIndex(x=>x.Name=="AfdReceive/Connected");f.A[i]=f.A[i] with{Qpc=130000};},"QPC_LIFETIME_MISMATCH");
   Trial("send in Connected state is not Connect completion",f=>{int i=f.A.FindIndex(x=>x.Name=="AfdConnect/Connected");f.A[i]=f.A[i] with{Name="AfdSend/Connected"};},"CONNECT_COMPLETION_UNCONFIRMED");
   Trial("ambiguous socket",f=>f.A.Add(f.A[0] with{Qpc=101001}),"AMBIGUOUS_SOCKET");
+  Trial("second create entry by another owner within lifetime",f=>f.Add(f.A,"AfdCreate/Open",106000,("Endpoint",100UL),("ProcessId",5678),("AddressFamily",2),("SocketType",1),("Protocol",6),("Status",0),("EnterExit",0)),"AMBIGUOUS_SOCKET");
+  Trial("two endpoints match the full tuple",f=>{
+   f.Add(f.A,"AfdBindWithAddress/Open",103001,("Endpoint",101UL),("Address",Sa("192.0.2.10",63437)),("Status",0),("EnterExit",1));
+   f.Add(f.A,"AfdConnectWithAddress/Bound",104001,("Endpoint",101UL),("Address",Sa("198.51.100.8",443)),("Status",0),("EnterExit",0));
+  },"AMBIGUOUS_SOCKET");
+  Trial("missing create completion",f=>f.A.RemoveAt(1),"CREATE_COMPLETION_UNCONFIRMED");
+  Trial("duplicate create completion",f=>f.A.Add(f.A[1] with{Qpc=101200}),"AMBIGUOUS_SOCKET");
+  Trial("create completion with different owner",f=>{
+   var x=f.A[1];f.A[1]=x with{Fields=x.Fields.Where(y=>y.Name!="ProcessId").Append(Decoder018.Sanitize(f.Aliases,"ProcessId",5678u)).ToList()};
+  },"CREATE_COMPLETION_UNCONFIRMED");
+  var indication=new Fixture();indication.T.RemoveAll(x=>x.Name is "TcpReceiveRequest" or "TcpDeliverySatisfied");
+  indication.Add(indication.T,"TcpProcessFastRxBatch",109900,("Tcb",200UL),("SegmentCount",1),("NumBytes",1265UL));
+  indication.Add(indication.T,"TcpDeliveryIndicated",109950,("Tcb",200UL),("Request",0UL),("NumBytes",1265UL),("Length",1265UL),("RequestStatus",0));
+  var ir=indication.Run();Check("processing and delivery indication separate from unproved request completion",ir.Passed&&ir.TcpIndication=="PROVED"&&ir.TcpDelivery=="UNKNOWN"&&ir.TcpDeliveryReason=="TCP_REQUEST_LINK_UNPROVED"&&ir.AppReadQpc==null);
+  indication.Change(indication.T,"TcpDeliveryIndicated","Tcb",999UL);
+  ir=indication.Run();Check("foreign TCB indication not counted",ir.TcpProcessing=="PROVED"&&ir.TcpIndication=="UNKNOWN"&&ir.TcpDelivery=="UNKNOWN");
   Trial("delivery belongs to other TCB despite same PID",f=>f.Change(f.T,"TcpDeliverySatisfied","Tcb",999UL),"TCP_REQUEST_LINK_UNPROVED",true);
   Trial("Length positive but NumBytes=0",f=>f.Change(f.T,"TcpDeliverySatisfied","NumBytes",0UL),"TCP_DELIVERED_BYTES_UNPROVED",true);
   Trial("Length positive but NumBytes missing",f=>{var x=f.T.Last();f.T[^1]=x with{Fields=x.Fields.Where(y=>y.Name!="NumBytes").ToList()};},"TCP_DELIVERED_BYTES_UNPROVED",true);
@@ -88,12 +105,12 @@ internal static class Offline018 {
   round.P.Local=round.P.Local! with{Port=null};round.P.ReadBytes=null;Core018.Write(rt,round.S,round.P,round.A,round.T,round.Run());
   using var missing=JsonDocument.Parse(File.ReadAllText(Path.Combine(rt,"PROBE-007.txt")));
   Check("missing port and read remain null after JSON roundtrip",missing.RootElement.GetProperty("probe").GetProperty("local").GetProperty("port").ValueKind==JsonValueKind.Null&&missing.RootElement.GetProperty("probe").GetProperty("read_bytes").ValueKind==JsonValueKind.Null);
-  if(count!=26)throw new Exception("expected exactly 26 synthetic checks");
-  Console.WriteLine("SYNTHETIC_26_PASS=True");
+  if(count!=33)throw new Exception("expected exactly 33 synthetic checks");
+  Console.WriteLine("SYNTHETIC_33_PASS=True");
   Legacy14(old14,Path.Combine(dir,"legacy014"));
   Legacy16(old16,Path.Combine(dir,"legacy016"));
   Console.WriteLine("ARCHIVE_REGRESSIONS_2_PASS=True");
-  File.WriteAllText(Path.Combine(dir,"SM018-offline-result.txt"),"SYNTHETIC_26_PASS=True\nARCHIVE_REGRESSIONS_2_PASS=True\nNETWORK_CONTROL_EXECUTED=False\n");
+  File.WriteAllText(Path.Combine(dir,"SM018-offline-result.txt"),"SYNTHETIC_33_PASS=True\nARCHIVE_REGRESSIONS_2_PASS=True\nNETWORK_CONTROL_EXECUTED=False\n");
   return 0;
  }
  static Ep018? ArchivedAddress(string? x,int? fam){
@@ -103,7 +120,7 @@ internal static class Offline018 {
   return new(m.Groups[1].Value,m.Groups[2].Success?int.Parse(m.Groups[2].Value):null,fam);
  }
  static Field018 M(string name,string? value,string type="legacy_summary")=>new(name,type,value);
- static void Legacy14(string folder,string dir){
+ internal static void Legacy14(string folder,string dir){
   string text=File.ReadAllText(Path.Combine(folder,"SM014-linked.txt"));
   var app=Regex.Match(text,@"(?m)^APP PROBE=(\S+) local=(\S+) remote=(\S+) IF=(\d+) READ_BYTES=(\d+) IDENTITY=True PKTMON_MATCH=True PKTMON_ZERO_LOSS=True REQUESTS=1");
   if(!app.Success||!text.Contains("FREQ=10000000")||!text.Contains("ORDER=True REUSED=False"))throw new Exception("legacy014 archive identity");
@@ -119,10 +136,10 @@ internal static class Offline018 {
   }
   p.LegacyOneRequestConfirmed=a.Count(x=>x.Name=="AfdSend/Connected"&&Core018.N(x,"EnterExit")==1&&Core018.N(x,"Status")==0&&Core018.N(x,"BufferLength")>0)==1;
   var r=Core018.Analyze(s,p,a,t);Core018.Write(dir,s,p,a,t,r);
-  if(r.AfdAppRead!="PROVED_FROM_SAVED_SUMMARY"||r.AppBytes!=1265||r.AfdBytes!=1265||r.TcpDelivery!="UNKNOWN"||r.AppReadQpc!=null||r.CreateQpc!=null||s.FullBounds)throw new Exception("legacy014 regression "+Core018.J(r));
+  if(r.AfdAppRead!="PROVED_FROM_SAVED_SUMMARY"||r.AppBytes!=1265||r.AfdBytes!=1265||r.TcpDelivery!="UNKNOWN"||r.TcpIndication!="UNKNOWN"||r.AppReadQpc!=null||r.CreateQpc!=null||s.FullBounds)throw new Exception("legacy014 regression "+Core018.J(r));
   Console.WriteLine("PASS archive014 AFD_APP_READ=1265 PROVED_FROM_SAVED_SUMMARY TCP_DELIVERY=UNKNOWN ORIGINAL_REPORT_MISSING=True ABSOLUTE_QPC_UNKNOWN=True");
  }
- static void Legacy16(string folder,string dir){
+ internal static void Legacy16(string folder,string dir){
   string text=File.ReadAllText(Path.Combine(folder,"SM016-linked.txt"));
   var q=Regex.Match(text,@"TRACE_READY_QPC=(\d+)");if(!q.Success)throw new Exception("legacy016 anchor");
   var s=new Session018{Id="archive016",Source="legacy016_metadata",Frequency=10_000_000,ReadyQpc=long.Parse(q.Groups[1].Value),EventsLost=0,LogBuffersLost=0,RealTimeBuffersLost=0,DecodeErrors=0,Unhandled=0,Capped=false,Eof=true,EtwStopped=true,PktStopped=true};
@@ -147,7 +164,7 @@ internal static class Offline018 {
   var all=a.Concat(t);s.FirstEventQpc=all.Min(x=>x.Qpc);s.LastEventQpc=all.Max(x=>x.Qpc);
   if(all.Any(x=>x.HeaderPid=="P1"||x.Fields.Any(y=>y.Value=="P1")))throw new Exception("legacy016 unexpected P1");
   var r=Core018.Analyze(s,p,a,t);Core018.Write(dir,s,p,a,t,r);
-  if(r.AfdAppRead!="UNKNOWN"||r.TcpDelivery!="UNKNOWN"||r.TcpProcessing!="UNKNOWN"||r.Endpoint!=null||r.Tcb!=null||r.AppBytes!=null||!r.Reasons.Contains("PROBE_REPORT_MISSING")||!r.Reasons.Contains("SOCKET_LINK_UNPROVED"))throw new Exception("legacy016 regression "+Core018.J(r));
+  if(r.AfdAppRead!="UNKNOWN"||r.TcpDelivery!="UNKNOWN"||r.TcpIndication!="UNKNOWN"||r.TcpProcessing!="UNKNOWN"||r.Endpoint!=null||r.Tcb!=null||r.AppBytes!=null||!r.Reasons.Contains("PROBE_REPORT_MISSING")||!r.Reasons.Contains("SOCKET_LINK_UNPROVED"))throw new Exception("legacy016 regression "+Core018.J(r));
   Console.WriteLine("PASS archive016 rows=79519 anchor_consistent=True P1_rows=0 AFD_APP_READ=UNKNOWN TCP_DELIVERY=UNKNOWN");
  }
 }

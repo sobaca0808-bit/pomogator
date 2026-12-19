@@ -34,10 +34,11 @@ internal sealed class Probe018 {
  public bool LegacySummary{get;set;} public bool LegacyOneRequestConfirmed{get;set;}
 }
 internal sealed class Result018 {
- public string AfdAppRead{get;set;}="UNKNOWN"; public string TcpProcessing{get;set;}="UNKNOWN"; public string TcpDelivery{get;set;}="UNKNOWN";
+ public string AfdAppRead{get;set;}="UNKNOWN"; public string TcpProcessing{get;set;}="UNKNOWN"; public string TcpDelivery{get;set;}="UNKNOWN"; public string TcpIndication{get;set;}="UNKNOWN";
  public int? AfdBytes{get;set;} public int? AppBytes{get;set;} public long? AppReadQpc{get;set;} public string? Endpoint{get;set;} public string? Tcb{get;set;}
+ public long? CreateDoneQpc{get;set;} public long? AfdReadQpc{get;set;} public long? AfdReadQpcRel{get;set;}
  public long? CreateQpc{get;set;} public long? ConnectQpc{get;set;} public long? CloseEntryQpc{get;set;} public long? CreateQpcRel{get;set;} public long? ConnectQpcRel{get;set;} public long? CloseEntryQpcRel{get;set;}
- public string? TcpDeliveryReason{get;set;} public string? TcpProcessingReason{get;set;} public List<string> Reasons{get;set;}=new(); public List<object> TcpEvidence{get;set;}=new();
+ public string? TcpIndicationReason{get;set;} public string? TcpDeliveryReason{get;set;} public string? TcpProcessingReason{get;set;} public List<string> Reasons{get;set;}=new(); public List<object> TcpEvidence{get;set;}=new();
  public bool Passed=>AfdAppRead=="PROVED"&&(TcpProcessing=="PROVED"||TcpDelivery=="PROVED")&&Reasons.Count==0;
 }
 internal sealed class Alias018 {
@@ -176,7 +177,9 @@ internal static class Core018 {
   var eps=locals.Select(x=>V(x,"Endpoint")).Where(x=>x!=null&&x!="0").Intersect(remotes.Select(x=>V(x,"Endpoint"))).Distinct().ToArray();
   if(eps.Length!=1){Why(eps.Length==0?"SOCKET_LINK_UNPROVED":"AMBIGUOUS_SOCKET");return r;}
   string ep=eps[0]!;var rows=eligible.Where(x=>V(x,"Endpoint")==ep).OrderBy(x=>Q(s,x)).ToArray();
-  var creates=rows.Where(x=>Name(x,"AfdCreate/Open")&&Status(x)&&(legacy?x.HeaderPid==p.Process:V(x,"ProcessId")==p.Process&&N(x,"AddressFamily")== (p.Local?.Family==4?2:23)&&N(x,"SocketType")==1&&N(x,"Protocol")==6)).ToArray();
+  bool CreateEnter(Event018 x)=>Name(x,"AfdCreate/Open")&&N(x,"EnterExit")==0;
+  bool CreateExit(Event018 x)=>Name(x,"AfdCreate/Open")&&N(x,"EnterExit")==1;
+  var creates=rows.Where(x=>CreateEnter(x)&&Status(x)&&(legacy?x.HeaderPid==p.Process:V(x,"ProcessId")==p.Process&&N(x,"AddressFamily")== (p.Local?.Family==4?2:23)&&N(x,"SocketType")==1&&N(x,"Protocol")==6)).ToArray();
   var b0=rows.Where(x=>Name(x,"AfdBindWithAddress/Open")&&N(x,"EnterExit")==0&&Status(x)&&A(x,"Address")?.Address==p.Local?.Address&&A(x,"Address")?.Port==0).ToArray();
   var assign=locals.Where(x=>V(x,"Endpoint")==ep).ToArray();var con=remotes.Where(x=>V(x,"Endpoint")==ep).ToArray();
   var tcs=tcp.Where(x=>At(x)&&WithBounds(x)&&Name(x,"TcpConnectTcbComplete")&&Status(x)&&V(x,"ProcessId")==p.Process&&V(x,"Tcb") is string t&&t!="0"&&
@@ -195,19 +198,35 @@ internal static class Core018 {
   long rd=Q(s,reads[0])!.Value,cd=Q(s,done[0])!.Value;
   if(!legacy&&(c<s.PktStartUpper||end>s.PktStopUpper)){Why("QPC_LIFETIME_MISMATCH");return r;}
   if(!(c<=z&&z<=b&&b<=cn&&cn<=tc&&tc<=cd&&cd<=rd&&rd<end&&starts.Any(x=>Q(s,x)<=rd))){Why("QPC_LIFETIME_MISMATCH");return r;}
-  if(rows.Any(x=>Name(x,"AfdCreate/Open")&&Q(s,x)>c&&Q(s,x)<end)||tcp.Any(x=>Name(x,"TcpConnectTcbComplete")&&V(x,"Tcb")==tcb&&Q(s,x)>=b&&Q(s,x)<end&&Q(s,x)!=tc)){Why("AMBIGUOUS_SOCKET");return r;}
-  r.Endpoint=ep;r.Tcb=tcb;if(legacy){r.CreateQpcRel=c;r.ConnectQpcRel=tc;r.CloseEntryQpcRel=end;}else{r.CreateQpc=c;r.ConnectQpc=tc;r.CloseEntryQpc=end;}r.AfdBytes=p.ReadBytes;
+  // AfdCreate/Open entry and completion describe one operation. Only a second ENTRY
+  // is a new allocation; a successful matching EXIT is part of the original lifetime.
+  if(rows.Any(x=>CreateEnter(x)&&Q(s,x)>c&&Q(s,x)<end)||tcp.Any(x=>Name(x,"TcpConnectTcbComplete")&&V(x,"Tcb")==tcb&&Q(s,x)>=b&&Q(s,x)<end&&Q(s,x)!=tc)){Why("AMBIGUOUS_SOCKET");return r;}
+  long? createDone=null;
+  var exits=rows.Where(x=>CreateExit(x)&&Q(s,x)>=c&&Q(s,x)<end).ToArray();
+  if(exits.Length>1){Why("AMBIGUOUS_SOCKET");return r;}
+  if(rows.Any(x=>Name(x,"AfdCreate/Open")&&Q(s,x)>=c&&Q(s,x)<end&&!CreateEnter(x)&&!CreateExit(x))){Why("CREATE_PHASE_UNKNOWN");return r;}
+  // The archived 014 summary did not retain the create completion; preserve its explicitly limited result.
+  if(!legacy||exits.Length!=0){
+   if(exits.Length!=1){Why("CREATE_COMPLETION_UNCONFIRMED");return r;}
+   var x=exits[0];var entry=creates[0];createDone=Q(s,x);
+   if(!Status(x)||createDone>z||(!legacy&&(V(x,"ProcessId")!=p.Process||V(x,"Process")!=V(entry,"Process")))){Why("CREATE_COMPLETION_UNCONFIRMED");return r;}
+  }
+  r.Endpoint=ep;r.Tcb=tcb;if(legacy){r.CreateQpcRel=c;r.ConnectQpcRel=tc;r.CloseEntryQpcRel=end;r.AfdReadQpcRel=rd;}else{r.CreateQpc=c;r.CreateDoneQpc=createDone;r.ConnectQpc=tc;r.CloseEntryQpc=end;r.AfdReadQpc=rd;}r.AfdBytes=p.ReadBytes;
   // A legacy relative-QPC summary can preserve the limited historic positive result, but never invent original report or actual bounds.
   if(legacy&&r.Reasons.All(x=>x=="PROBE_REPORT_MISSING"||x=="SESSION_QPC_BOUNDS_MISSING")){r.AfdAppRead="PROVED_FROM_SAVED_SUMMARY";Why("TCP_DELIVERY_NOT_ARCHIVED");return r;}
   if(r.Reasons.Count>0)return r;
   r.AfdAppRead="PROVED";
   var same=tcp.Where(x=>At(x)&&WithBounds(x)&&V(x,"Tcb")==tcb&&Q(s,x)>=tc&&Q(s,x)<end).ToArray();
   var process=same.Where(x=>(Name(x,"TcpDataTransferReceive")||Name(x,"TcpProcessFastRxBatch"))&&N(x,"NumBytes")>0).ToArray();
+  // Indication is evidence of an upward notification, not completion of a specific receive request.
+  var indications=same.Where(x=>Name(x,"TcpDeliveryIndicated")&&N(x,"RequestStatus")==0&&N(x,"NumBytes")>0).ToArray();
   var req=same.Where(x=>Name(x,"TcpReceiveRequest")&&V(x,"Request") is string id&&id!="0").ToArray();
   var deliveries=same.Where(x=>Name(x,"TcpDeliverySatisfied")&&N(x,"RequestStatus")==0&&N(x,"NumBytes")>0&&V(x,"Request") is string id&&id!="0"&&req.Any(y=>V(y,"Request")==id&&Q(s,y)<=Q(s,x))).ToArray();
   foreach(var x in process)r.TcpEvidence.Add(new{kind="RECEIVE_PROCESSING",x.Name,x.Id,x.Version,qpc=Q(s,x),tcb,num_bytes=N(x,"NumBytes")});
+  foreach(var x in indications)r.TcpEvidence.Add(new{kind="DELIVERY_INDICATION",x.Name,x.Id,x.Version,qpc=Q(s,x),tcb,request=V(x,"Request"),num_bytes=N(x,"NumBytes"),length_field=N(x,"Length"),request_status=N(x,"RequestStatus")});
   foreach(var x in deliveries)r.TcpEvidence.Add(new{kind="DELIVERY_REQUEST_SATISFIED",x.Name,x.Id,x.Version,qpc=Q(s,x),tcb,request=V(x,"Request"),num_bytes=N(x,"NumBytes"),length_field=N(x,"Length"),request_status=N(x,"RequestStatus")});
   if(process.Length>0)r.TcpProcessing="PROVED";else r.TcpProcessingReason="TCP_RECEIVE_PROCESSING_EVENT_MISSING";
+  if(indications.Length>0)r.TcpIndication="PROVED";else r.TcpIndicationReason="TCP_DELIVERY_INDICATION_UNPROVED";
   if(deliveries.Length>0)r.TcpDelivery="PROVED";else r.TcpDeliveryReason=same.Any(x=>Name(x,"TcpDeliverySatisfied")&&(N(x,"NumBytes") is null or <=0))?"TCP_DELIVERED_BYTES_UNPROVED":"TCP_REQUEST_LINK_UNPROVED";
   if(deliveries.Length==0&&process.Length==0)Why("TCP_RECEIVE_OR_DELIVERY_UNPROVED");
   return r;
