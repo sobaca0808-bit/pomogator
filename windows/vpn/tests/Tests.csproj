@@ -12,6 +12,7 @@
     <Compile Remove="ui/**/*.cs" />
     <Compile Include="../app/TunPeerSelection.cs" Link="TunPeerSelection.cs" />
     <Compile Include="../app/TunSession.cs" Link="TunSession.cs" />
+    <Compile Include="../app/TunExampleProbe.cs" Link="TunExampleProbe.cs" />
     <Compile Include="../app/PacketWatch.cs" Link="PacketWatch.cs" />
     <PackageReference Include="System.Diagnostics.EventLog" Version="8.0.0" />
     <Compile Include="../app/LocalData.cs" Link="LocalData.cs" />

@@ -45,7 +45,7 @@ internal static partial class NativeTunTests
         ref SidAndAttributes disabled, uint privilegeCount, IntPtr privileges, uint restrictionCount,
         IntPtr restrictions, out SafeAccessTokenHandle result);
 
-    internal static async Task Run(string executable, bool trace=false)
+    internal static async Task Run(string executable, bool trace=false, bool onlyExampleCapture=false)
     {
         if (!TunWindows.Administrator()) throw new InvalidOperationException("Isolated TUN test requires an administrator.");
         const string id = "10000000-0000-4000-8000-000000000001";
@@ -156,6 +156,48 @@ internal static partial class NativeTunTests
         var seenIndex = 0;
         Process? child = null;
         IDisposable Track(Process process) { child = process; return WindowsLifetime.Attach(process); }
+        if(onlyExampleCapture)
+        {
+            var pair=TunConfig.CreateEngine(fixtureId,fixtureRoutes,filters.Take(2).ToArray(),
+                TunConfig.Link(linkPort,linkId),readiness,dnsTarget,control:control,peer:uplinkAddress);
+            using(var engine=await Xray.StartAsync(executable,pair,readiness,timeLimit.Token,Track,
+                WindowsLifetime.OwnsLoopback,inheritConsole:true,startupSeconds:24,tunEgress:egress))
+            {
+                try
+                {
+                    var state=await TunReadiness.Wait(()=>TunWindows.Observe(recovery,web),()=>engine.Running,
+                        TimeSpan.FromSeconds(10),TimeSpan.FromMilliseconds(150),timeLimit.Token);
+                    Require(state.Ready && TunWindows.Index(web)==state.Index,"Example fixture route: "+state.Failure);
+                    int port=0;
+                    using var watch=new PacketWatch(webTarget,httpPort,fixtureId,state.Index);
+                    var started=watch.Start();
+                    Console.WriteLine("EXAMPLE FIXTURE "+started);
+                    Require(started.StartsWith("PktMon · начата запись"),"Strict packet capture not available");
+                    var input=RandomNumberGenerator.GetBytes(1024);
+                    var output=RandomNumberGenerator.GetBytes(1265);
+                    var server=AnswerHttps(httpDestination,certificate,tlsHost,input,output,timeLimit.Token);
+                    using(var http=TunWindows.Http(fixtureId,(_,c,_,errors)=>c?.GetCertHashString()==certificate.Thumbprint &&
+                        (errors&SslPolicyErrors.RemoteCertificateNameMismatch)==0,tlsHost,web,p=>port=p))
+                    {
+                        using var reply=await http.PostAsync(endpoint,new ByteArrayContent(input),timeLimit.Token);
+                        reply.EnsureSuccessStatusCode();
+                        Require((await reply.Content.ReadAsByteArrayAsync(timeLimit.Token)).SequenceEqual(output),"Strict fixture TLS response");
+                    }
+                    await server;
+                    var report=watch.Finish(port,out bool match);
+                    watch.Dispose();
+                    Console.WriteLine("EXAMPLE FIXTURE "+report);
+                    Require(match && watch.Clean && watch.RawAbsent,"Strict Wintun proof / cleanup missing");
+                    Console.WriteLine("PASS strict fixture TLS response 1265 bytes on Wintun, exact tuple and PktMon cleanup");
+                }
+                finally{engine.RequestGracefulStop(console.Signal);}
+            }
+            Require(await TunWindows.WaitClean(recovery,TimeSpan.FromSeconds(5)) &&
+                TunWindows.MatchesBaseline(snapshot,TunWindows.Capture(peer)),"Strict fixture restore failed");
+            Console.WriteLine("PASS strict fixture route / DNS restore");
+            return;
+        }
+
         if(trace && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true")
         {
             var stock=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"stock-tun.exe");

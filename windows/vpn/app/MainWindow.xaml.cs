@@ -35,7 +35,8 @@ public partial class MainWindow : Window
     private string? tunStage, tunEngineNote, tunEnd;
     private long nextPeerCheck;
     private string? peerHost;
-    private bool startingTun;
+    private bool startingTun, exampleWindow;
+    private long exampleDeadline;
     private string tunStatus = "TUN: выключен.";
     private string ipStatus = "Внешний IP: ожидает проверки.";
     private Xray? core;
@@ -51,6 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Title = "ПОМОГАТОР VPN 0.4.8 · диагностический контроль example.com";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -177,7 +179,7 @@ public partial class MainWindow : Window
     private bool tunBaselinePassed;
     private async void RepairClick(object sender, RoutedEventArgs e)
     {
-        if (busy || verifying || closeRequested) return;
+        if (busy || verifying || closeRequested || exampleWindow) return;
         if (Connection.Active)
         {
             await CheckRunningConnection(true);
@@ -272,8 +274,8 @@ public partial class MainWindow : Window
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
-        Repair.IsEnabled = !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
-        Verify.IsEnabled = connected && !manualVerification;
+        Repair.IsEnabled = !exampleWindow && !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
+        Verify.IsEnabled = connected && !manualVerification && !exampleWindow;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
         EmptyServers.Visibility = ProfilesList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -289,7 +291,7 @@ public partial class MainWindow : Window
             ? "  |  " + Uptime(DateTimeOffset.Now - active) : "");
         CoreCheck.Text = CheckText("Xray", Check.Xray);
         ProxyCheck.Text = CheckText("Локальный прокси", Check.Proxy);
-        TrafficCheck.Text = tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
+        TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток Wintun подтверждены; исходная проверка не прошла." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
             ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через Wintun", Check.Https)
             : CheckText("HTTPS через VLESS", Check.Https);
         SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
@@ -456,6 +458,7 @@ public partial class MainWindow : Window
         systemCheckFailed = tunBaselinePassed = false;
         tunObservation = null;
         tunChecks = null;
+        exampleWindow = false;
         tunStage = tunMode ? "подготовка и поиск рабочего маршрута" : null;
         tunEngineNote = tunEnd = null;
         ipStatus = "Внешний IP: ожидает проверки.";
@@ -548,6 +551,7 @@ public partial class MainWindow : Window
 
             stage = null;
             TimeSpan result;
+            TunProbe? example = null;
             if (recovery != null)
             {
                 tunStage = "запуск Wintun и подтверждение параметров Windows";
@@ -571,7 +575,14 @@ public partial class MainWindow : Window
                 if (!tunChecks.Success)
                 {
                     tunStage = tunChecks.FailedStage;
-                    throw new VpnError(tunChecks.Failure);
+                    if (lab) throw new VpnError(tunChecks.Failure);
+                    AddLog("Исходные проверки не прошли: " + tunChecks.Failure);
+                    tunStage = "однократный HTTPS example.com перед откатом";
+                    Detail.Text = "Один дополнительный HTTPS example.com через Wintun…";
+                    example = await TunExampleProbe.Run(tun, source.Token, AddLog);
+                    AddLog(example.Line("Дополнительная проба"));
+                    if (!example.Success)
+                        throw new VpnError(tunChecks.Failure + " · " + example.Outcome);
                 }
                 tunStage = "повторное подтверждение интерфейса и маршрутов после проверки трафика";
                 var finalObservation = TunWindows.Observe(recovery);
@@ -582,10 +593,11 @@ public partial class MainWindow : Window
                 }
                 if (!TunWindows.Same(recovery.Before, TunWindows.Capture(peer!)))
                     throw new VpnError("Состояние исходного интерфейса изменилось во время проверки TUN.");
-                tunStatus = "TUN: интерфейс, маршруты, системный DNS и HTTPS через Wintun подтверждены. IPv6 блокируется.";
+                tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на Wintun; прежние проверки не прошли." :
+                    "TUN: интерфейс, маршруты, системный DNS и HTTPS через Wintun подтверждены. IPv6 блокируется.";
                 peerHost = profile.Host;
                 nextPeerCheck = Environment.TickCount64 + 120000;
-                result = TimeSpan.FromMilliseconds(tunChecks.Https.Milliseconds);
+                result = TimeSpan.FromMilliseconds(example?.Milliseconds ?? tunChecks.Https.Milliseconds);
             }
             else
             {
@@ -597,7 +609,8 @@ public partial class MainWindow : Window
             }
             lastCheck = DateTimeOffset.Now;
             Connection.Record(Check.Https, CheckResult.Passed);
-            AddLog($"HTTPS через выбранный VLESS подтверждён за {Math.Round(result.TotalMilliseconds)} мс.");
+            AddLog(example == null ? $"HTTPS через выбранный VLESS подтверждён за {Math.Round(result.TotalMilliseconds)} мс." :
+                "EXAMPLE · контрольный HTTPS подтверждён; исходные проверки остаются в журнале как неуспешные.");
 
             stage = Check.Xray;
             source.Token.ThrowIfCancellationRequested();
@@ -630,12 +643,16 @@ public partial class MainWindow : Window
                 AddLog("Windows подтвердила адрес системного прокси. HTTPS проверен через выбранный прокси. Настройки Chrome проверяются отдельно.");
             }
             health = new CancellationTokenSource();
-            ScheduleHealth(healthPolicy.Observe(true));
+            exampleWindow = example is { Success: true };
+            exampleDeadline = Environment.TickCount64 + TunExampleProbe.WindowSeconds * 1000L;
+            ScheduleHealth(exampleWindow ? null : healthPolicy.Observe(true));
             Connection.Confirm(lastCheck.Value, systemMode);
             repaired = false;
-            Detail.Text = tunMode ? "IPv4 идёт через туннель. IPv6 в этом сеансе блокируется." :
+            Detail.Text = exampleWindow ? "Диагностическое окно: 60 секунд, один контроль внешнего IP. Можно отключиться штатно." :
+                tunMode ? "IPv4 идёт через туннель. IPv6 в этом сеансе блокируется." :
                 $"HTTP 127.0.0.1:{port}" + (socksPort is { } sock ? $"   ·   SOCKS 127.0.0.1:{sock}" : "");
-            if (labRunning) await CheckExternalIp(core, health.Token);
+            if (exampleWindow) { AddLog("EXAMPLE_WINDOW 60 секунд; один контроль IP, затем штатная остановка."); _ = CheckExampleExternalIp(core, health.Token); }
+            else if (labRunning) await CheckExternalIp(core, health.Token);
             else _ = CheckExternalIp(core, health.Token);
         }
         catch (Exception) when (source.IsCancellationRequested)
@@ -688,6 +705,7 @@ public partial class MainWindow : Window
     private void Stop(bool failed, string? reason = null)
     {
         bool warn = failed && Connection.Active;
+        exampleWindow = false;
         Connection.BeginStop();
         health?.Cancel();
         health?.Dispose();
@@ -760,6 +778,23 @@ public partial class MainWindow : Window
     private void ScheduleHealth(TimeSpan? delay) =>
         nextHealthCheck = delay is { } interval ? Environment.TickCount64 + (long)interval.TotalMilliseconds : long.MaxValue;
 
+    private async Task CheckExampleExternalIp(Xray process, CancellationToken token)
+    {
+        try
+        {
+            if (tun is not { } active) return;
+            using var routed = TunWindows.Http(active.Record.Id);
+            var ip = await InternetHealth.ExternalIpAsync(routed, token);
+            if (token.IsCancellationRequested || core != process || !exampleWindow) return;
+            ipStatus = ip == null ? "Внешний IP: контроль недоступен." :
+                "Внешний IP: " + ip + (beforeIp == null ? "" : ip == beforeIp ? " · совпадает с исходным" : " · отличается от исходного");
+            AddLog("EXAMPLE_IP · " + (ip == null ? "UNKNOWN · сервис недоступен" : beforeIp == null ? "получен · нет исходного IP" :
+                ip == beforeIp ? "совпадает с исходным" : "отличается от исходного") + " · отдельный запрос, без пакетного подтверждения");
+            Render();
+        }
+        catch (Exception error) { if (!token.IsCancellationRequested) AddLog("EXAMPLE_IP UNKNOWN · " + Code(error)); }
+    }
+
     private async Task CheckExternalIp(Xray process, CancellationToken token)
     {
         try
@@ -806,6 +841,11 @@ public partial class MainWindow : Window
     private async void Monitor(object? sender, EventArgs e)
     {
         if (!Connection.Active || core == null) return;
+        if (exampleWindow && Environment.TickCount64 >= exampleDeadline)
+        {
+            Stop(false, "Диагностическое окно завершено. Штатное отключение.");
+            return;
+        }
         if (!core.Running)
         {
             if (tun != null)
@@ -868,7 +908,7 @@ public partial class MainWindow : Window
 
     private async Task CheckRunningConnection(bool manual)
     {
-        if (verifying || core is not { } process || health == null || !Connection.Active) return;
+        if (exampleWindow || verifying || core is not { } process || health == null || !Connection.Active) return;
         var token = health.Token;
         var port = checkPort;
         var socks = socksPort;

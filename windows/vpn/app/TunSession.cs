@@ -169,6 +169,8 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         TunConsole? console = null;
         TunObservation? observation = null;
         PacketWatch? capture=null;
+        bool exampleUsed=false;
+        string? exampleExpired=null;
         bool launchingTun = false;
         var diagnostic = new TunEngineDiagnostic();
         try
@@ -277,9 +279,65 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             Task<string[]>? wfp = null;
             while (engine.Running && referenceEngine.Running)
             {
-                if(capture?.Expired==true){capture.Dispose();capture=null;}
+                if(capture?.Expired==true){capture.Dispose();if(exampleUsed)exampleExpired=$"EXAMPLE_EXPIRED cleanup={capture.Clean} raw_removed={capture.RawAbsent}";capture=null;}
                 if (await Task.WhenAny(runtime, Task.Delay(250)) != runtime) continue;
                 if (!runtime.IsCompletedSuccessfully || runtime.Result <= 0) return 0;
+                if(!request.Lab && (runtime.Result==TunExampleProbe.StartCommand ||
+                    runtime.Result>=TunExampleProbe.FinishCommand && runtime.Result<=TunExampleProbe.FinishCommand+65535))
+                {
+                    int command=runtime.Result;
+                    string[] lines;
+                    if(command==TunExampleProbe.StartCommand)
+                    {
+                        if(exampleUsed || capture!=null)lines=["EXAMPLE_START_DENIED one attempt only"];
+                        else
+                        {
+                            exampleUsed=true;
+                            try
+                            {
+                                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                                var addresses=await Dns.GetHostAddressesAsync(TunExampleProbe.Host,AddressFamily.InterNetwork,deadline.Token);
+                                var target=addresses.FirstOrDefault(x=>!x.Equals(peer) && !IPAddress.IsLoopback(x) &&
+                                    TunWindows.Index(x)==observation.Index);
+                                if(target==null)lines=["EXAMPLE_ROUTE_UNKNOWN no eligible IPv4 for example.com"];
+                                else if(TunWindows.Observe(record,target).Failure is { } problem)lines=["EXAMPLE_ROUTE_UNKNOWN "+problem];
+                                else
+                                {
+                                    capture=new PacketWatch(target.ToString(),443,id,observation.Index);
+                                    string started=capture.Start();
+                                    if(started.StartsWith("PktMon · начата запись",StringComparison.Ordinal))
+                                        lines=[$"EXAMPLE_READY {target} {observation.Index}",started];
+                                    else
+                                    {
+                                        capture.Dispose();
+                                        lines=[$"EXAMPLE_CAPTURE_UNAVAILABLE cleanup={capture.Clean} raw_removed={capture.RawAbsent}",started];
+                                        capture=null;
+                                    }
+                                }
+                            }
+                            catch(Exception error)
+                            {
+                                capture?.Dispose();
+                                lines=[$"EXAMPLE_START_ERROR {error.GetType().Name} 0x{error.HResult:X8} WinSock={(error is SocketException se?se.NativeErrorCode:0)} cleanup={capture?.Clean}"];
+                                capture=null;
+                            }
+                        }
+                    }
+                    else if(capture==null)lines=[exampleExpired??"EXAMPLE_CAPTURE_UNKNOWN no active capture"];
+                    else
+                    {
+                        int portNumber=command-TunExampleProbe.FinishCommand;
+                        string report=capture.Finish(portNumber,out bool match);
+                        capture.Dispose();
+                        lines=[$"EXAMPLE_CAPTURE_RESULT match={match} cleanup={capture.Clean} raw_removed={capture.RawAbsent}",report];
+                        capture=null;
+                    }
+                    // Separate, fixed-purpose commands; do not accept paths or arbitrary destinations.
+                    using var exampleNotice=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Send(channel,new TunReply(true,"",Sequence:command,Events:lines),exampleNotice.Token);
+                    runtime=Read<int>(channel,CancellationToken.None);
+                    continue;
+                }
                 if(request.Lab && runtime.Result is >=100000 and <=265535)
                 {
                     var command=runtime.Result;

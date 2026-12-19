@@ -4,17 +4,23 @@ using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Xml.Linq;
 
 namespace Pomogator.Vpn;
 
 // Short, opt-in observation in the elevated worker. No paths or commands from IPC.
-internal sealed class PacketWatch(string target,int remotePort) : IDisposable
+internal sealed class PacketWatch(string target,int remotePort, Guid? sessionId=null, int expectedIndex=0) : IDisposable
 {
     readonly string tag="PMT"+Guid.NewGuid().ToString("N")[..9];
     readonly string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PMT-"+Guid.NewGuid().ToString("N")+".etl");
     bool installed, running;
+    bool Strict => sessionId.HasValue;
+    bool startAttempted;
+    TraceOwner? finalTrace;
+    internal bool Clean {get; private set;}
+    internal bool RawAbsent => !File.Exists(path);
 #if PACKET_TESTS
     internal bool SmallLogControl { get; init; }
 #endif
@@ -45,12 +51,15 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
             {
                 var layout=Run("list","--json");
                 // Keep bindings for the Wintun adapter even if no packet event matches.
-                var nic=System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                var nic=Strict?TunWindows.Find(sessionId!.Value):System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
                     .FirstOrDefault(n=>n.Name.StartsWith("PmtVpn-",StringComparison.Ordinal) &&
                         n.GetIPProperties().UnicastAddresses.Any(u=>u.Address.ToString()==TunConfig.Address));
                 components=PacketComponents.Read(layout,nic?.GetIPProperties().GetIPv4Properties()?.Index,adapterIds);
             }
             catch { components.Clear(); adapterIds.Clear(); }
+            if(Strict && (expectedIndex<=0 || TunWindows.Find(sessionId!.Value) is not { } exact || TunWindows.Index(exact)!=expectedIndex || adapterIds.Count==0))
+                return "PktMon · компонент текущего Wintun не подтверждён";
+            if(Strict && TraceOwner.All().Any(x=>x.IsPktMon)) return "PktMon · чужой сеанс уже работает";
             // Small circular ETL files lost whole portions of short successful TCP traces in CI.
             if(new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace<512L*1024*1024)
                 return "PktMon · недостаточно свободного места для временной записи";
@@ -59,6 +68,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
             if(baseline.Length==0 || baseline.Any(char.IsDigit) || baseline.Length>180 ||
                 state.Length==0 || state.Any(char.IsDigit) || state.Length>160)
                 return "PktMon · занято или состояние неизвестно, пропуск";
+            if(Strict)installed=true; // Recover partial add only if unique tag is sole filter.
             Run("filter","add",tag,"-i",target,"-t","TCP","-p",remotePort.ToString());
             installed=true;
             var listing=ListFilters();
@@ -69,10 +79,12 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
 #if PACKET_TESTS
             if(SmallLogControl)size="8";
 #endif
+            startAttempted=true;
             Run("start","--capture","--pkt-size","54","--file-name",path,"--file-size",size);
             running=true;
             age.Start();
             Thread.Sleep(350);
+            if(Strict && TraceOwner.Own(path)==null){running=false;return "PktMon · собственная запись не подтверждена";}
             return "PktMon · начата запись "+target+":"+remotePort;
         }
         catch {return "PktMon · запуск недоступен";}
@@ -82,6 +94,7 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
     {
         try
         {
+            if(Strict)return StrictCleanup();
             if(running){Run("stop");running=false;}
             if(installed)
             {
@@ -95,8 +108,35 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
         }
         catch {return false;}
     }
-    internal string Finish(int localPort)
+    bool StrictCleanup()
     {
+        if(startAttempted)
+        {
+            var current=TraceOwner.Own(path);
+            if(current!=null)
+            {
+                finalTrace=current;
+                Run("stop");
+                if(TraceOwner.Own(path)!=null)return false;
+            }
+            running=false;
+        }
+        if(installed)
+        {
+            var list=ListFilters();
+            if(list==baseline){installed=false;return true;}
+            // Old PktMon can remove every filter. Refuse when anything other than our tag is present.
+            if(!list.Contains(tag) || list.Split('\n').Count(l=>l.TrimStart().FirstOrDefault() is >= '0' and <= '9')!=1 ||
+                own.Length!=0 && list!=own || TraceOwner.All().Any(x=>x.IsPktMon) || ListFilters()!=list)return false;
+            Run("filter","remove");installed=false;
+            return ListFilters()==baseline;
+        }
+        return true;
+    }
+    internal string Finish(int localPort) => Finish(localPort,out _);
+    internal string Finish(int localPort,out bool verified)
+    {
+        verified=false;
         bool capture=running;
         if(!Cleanup())return "PktMon · очистка не подтверждена, проверьте состояние монитора";
         if(!capture || localPort<=0)return "PktMon · нет сопоставленной записи";
@@ -121,15 +161,19 @@ internal sealed class PacketWatch(string target,int remotePort) : IDisposable
                 evidence.Accept(Convert.FromHexString(hex),target,remotePort,localPort,
                     Number("ComponentId"),Number("DropReason"),Number("DropLocation"),ev.TimeCreated,group,Number("EdgeId"));
             }
-            return evidence.Report(localPort,records,decoded,records==20000);
+            verified=Strict && records<20000 && finalTrace is { EventsLost:0, LogBuffersLost:0, RealTimeBuffersLost:0 } && evidence.ConfirmedWintunFlow();
+            var report=evidence.Report(localPort,records,decoded,records==20000);
+            if(Strict)report+="\nEXAMPLE_PATH "+(verified?"MATCH":"UNKNOWN")+" · ETW "+(finalTrace==null?"потери неизвестны":$"EventsLost={finalTrace.EventsLost}, LogBuffersLost={finalTrace.LogBuffersLost}, RealTimeBuffersLost={finalTrace.RealTimeBuffersLost}");
+            return report;
         }
         catch(Exception ex){return "PktMon · ошибка чтения ETL "+ex.GetType().Name;}
         finally { Dispose(); }
     }
     public void Dispose()
     {
-        Cleanup();
-        if(!running)try{File.Delete(path);}catch{}
+        Clean=Cleanup();
+        if(!running && (!Strict||Clean))try{File.Delete(path);}catch{Clean=false;}
+        if(!RawAbsent)Clean=false;
     }
 }
 
@@ -203,6 +247,18 @@ internal sealed class TcpEvidence
         samples.Add(new(timestamp?.ToUniversalTime(),component,group,edge,back,
             BinaryPrimitives.ReadUInt32BigEndian(t[4..]),BinaryPrimitives.ReadUInt32BigEndian(t[8..]),t[13],data,reason,location));
     }
+    // Only the exact four-tuple was admitted by Accept. Require packet events on
+    // the mapped adapter itself, a unique initial SYN and the matching SYN-ACK.
+    internal bool ConfirmedWintunFlow()
+    {
+        var seen=samples.Where(x=>bindings.Contains(x.Component)&&x.Time.HasValue).OrderBy(x=>x.Time).ToArray();
+        var syn=seen.Where(x=>!x.Back&&(x.Flags&0x12)==0x02).ToArray();
+        if(syn.Length==0 || syn.Select(x=>x.Seq).Distinct().Count()!=1)return false;
+        var synAck=seen.FirstOrDefault(x=>x.Back&&(x.Flags&0x12)==0x12&&x.Ack==unchecked(syn[0].Seq+1)&&x.Time>=syn[0].Time);
+        if(!synAck.Time.HasValue)return false;
+        return seen.Any(x=>!x.Back&&x.Length>0&&(x.Flags&4)==0&&x.Time>=synAck.Time) &&
+               seen.Any(x=>x.Back&&x.Length>0&&(x.Flags&4)==0&&x.Time>=synAck.Time);
+    }
     internal string Report(int port,int records=0,int decoded=0,bool limit=false)
     {
         var ordered=samples.OrderBy(x=>x.Time).ToArray();
@@ -247,5 +303,40 @@ internal sealed class TcpEvidence
         }
         if(lines.Count<3+ids.Length || events.Count<indexes.Length)result+="\nСводка ограничена по объёму.";
         return result;
+    }
+}
+
+// Existing PktMon capture ownership, not a second capture. QueryAllTracesW
+// provides the exact log path and loss counters on Windows x64.
+internal sealed record TraceOwner(string Name,string Path,uint EventsLost,uint LogBuffersLost,uint RealTimeBuffersLost)
+{
+    internal bool IsPktMon => Name.Contains("PktMon",StringComparison.OrdinalIgnoreCase);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode)]
+    static extern uint QueryAllTracesW([In,Out] IntPtr[] entries,uint count,out uint used);
+    internal static TraceOwner? Own(string file)=>All().SingleOrDefault(x=>x.Path.Equals(file,StringComparison.OrdinalIgnoreCase));
+    internal static List<TraceOwner> All()
+    {
+        var buffers=new IntPtr[128];
+        try
+        {
+            for(int i=0;i<buffers.Length;i++)
+            {
+                var p=buffers[i]=Marshal.AllocHGlobal(8320);
+                Marshal.Copy(new byte[8320],0,p,8320);
+                Marshal.WriteInt32(p,0,8320);Marshal.WriteInt32(p,112,4224);Marshal.WriteInt32(p,116,128);
+            }
+            uint error=QueryAllTracesW(buffers,(uint)buffers.Length,out var n);
+            if(error!=0||n>buffers.Length)throw new IOException("ETW inventory unavailable.");
+            return buffers.Take((int)n).Select(p=>{
+                string Get(int offset)
+                {
+                    int i=Marshal.ReadInt32(p,offset);
+                    if(i<120||i>=8318)return "";
+                    return (Marshal.PtrToStringUni(p+i,Math.Min(2048,(8320-i)/2))??"").Split('\0')[0];
+                }
+                return new TraceOwner(Get(116),Get(112),(uint)Marshal.ReadInt32(p,88),(uint)Marshal.ReadInt32(p,96),(uint)Marshal.ReadInt32(p,100));
+            }).ToList();
+        }
+        finally {foreach(var p in buffers)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
     }
 }

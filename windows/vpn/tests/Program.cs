@@ -13,6 +13,48 @@ const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
 Test("PktMon tuple, ACK boundary, drop and reset direction", PacketTests.Verify);
+Test("Example gate requires TLS, route, exact Wintun packet evidence, cleanup and single connection", () => {
+    Assert(TunExampleProbe.Accepted(true,true,true,true,true));
+    for(int i=0;i<5;i++){
+        var v=Enumerable.Repeat(true,5).ToArray();v[i]=false;
+        Assert(!TunExampleProbe.Accepted(v[0],v[1],v[2],v[3],v[4]));
+    }
+});
+Test("Example Wintun actual tuple proof rejects foreign component, port and partial handshake", () => {
+    const string target="192.0.2.19";
+    const int port=49152;
+    var now=DateTime.UtcNow;
+    byte[] Packet(bool back,byte flags,uint seq,uint ack,int len,int localPort)
+    {
+        var b=new byte[40];
+        b[0]=0x45;b[9]=6;b[32]=0x50;b[33]=flags;
+        void U16(int n,int value)=>System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(n),(ushort)value);
+        U16(2,40+len);U16(20,back?443:localPort);U16(22,back?localPort:443);
+        IPAddress.Parse(back?target:TunConfig.Address).GetAddressBytes().CopyTo(b,12);
+        IPAddress.Parse(back?TunConfig.Address:target).GetAddressBytes().CopyTo(b,16);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(24),seq);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(28),ack);
+        return b;
+    }
+    bool Proof(uint component,int localPort,bool reply,bool sent,bool data,bool duplicate)
+    {
+        var e=new TcpEvidence(bindings:new HashSet<uint>{7});
+        void Add(bool back,byte flags,uint seq,uint ack,int len,int t)=>e.Accept(Packet(back,flags,seq,ack,len,localPort),target,443,port,component,0,0,now.AddMilliseconds(t));
+        Add(false,2,100,0,0,0);
+        if(duplicate)Add(false,2,101,0,0,1);
+        if(reply)Add(true,18,200,101,0,2);
+        if(sent)Add(false,24,101,201,200,3);
+        if(data)Add(true,24,201,301,1265,4);
+        return e.ConfirmedWintunFlow();
+    }
+    Assert(Proof(7,port,true,true,true,false));
+    Assert(!Proof(8,port,true,true,true,false));
+    Assert(!Proof(7,port+1,true,true,true,false));
+    Assert(!Proof(7,port,false,true,true,false));
+    Assert(!Proof(7,port,true,false,true,false));
+    Assert(!Proof(7,port,true,true,false,false));
+    Assert(!Proof(7,port,true,true,true,true));
+});
 Test("Rollback after isolated RAS endpoint write preserves external changes", () => {
     var before = new ProxyState(1,"old:8100","<local>","");
     var ras=new FakeProxy(before);
@@ -937,6 +979,12 @@ if (!string.IsNullOrWhiteSpace(executable))
 }
 else Console.WriteLine("SKIP Core integration: set POMOGATOR_TEST_XRAY to the pinned binary.");
 
+if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_EXAMPLE_CAPTURE") == "1")
+{
+    var binary=Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN_XRAY") ??
+        throw new InvalidOperationException("Missing pinned TUN binary.");
+    await TestAsync("Example Wintun evidence on isolated TLS fixture (not public example.com)",()=>NativeTunTests.Run(binary,onlyExampleCapture:true));
+}
 if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN") == "1")
 {
     var tunnelExecutable = Environment.GetEnvironmentVariable("POMOGATOR_TEST_TUN_XRAY");
