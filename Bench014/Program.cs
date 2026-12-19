@@ -93,7 +93,7 @@ class Program {
  }
  static bool Alive(int pid){try{using var p=Process.GetProcessById(pid);return !p.HasExited;}catch{return false;}}
  static async Task<int> Main(string[] args){
-  Console.OutputEncoding=Encoding.UTF8;
+  Console.OutputEncoding=Encoding.UTF8;ThreadPool.SetMinThreads(16,16);
   if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 3;
   if(args.Length>0){
    if(args[0]=="worker"&&args.Length==3)return await Trace014.Worker(args[1],args[2]);

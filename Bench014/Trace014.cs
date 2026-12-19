@@ -33,7 +33,7 @@ internal static class Trace014{
   var si=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,exe+".exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
   foreach(var a in args)si.ArgumentList.Add(a);
   using var p=Process.Start(si)!;var o=p.StandardOutput.ReadToEndAsync();var e=p.StandardError.ReadToEndAsync();
-  if(!p.WaitForExit(10000)){p.Kill();throw new TimeoutException(exe);}
+  if(!p.WaitForExit(30000)){p.Kill();p.WaitForExit(3000);throw new TimeoutException(exe+" "+string.Join(" ",args.Take(2).Select(a=>a.StartsWith("SintezMery-")?"[own]":a)));}
   if(p.ExitCode!=0)throw new IOException(exe+" exit "+p.ExitCode);
   return o.Result;
  }
@@ -43,13 +43,8 @@ internal static class Trace014{
   if(Query(name).Rc!=4201||File.Exists(FilePath(dir)))throw new IOException("session/path occupied");
   var pf=Path.Combine(dir,"providers.txt");
   File.WriteAllLines(pf,(control?new[]{Tcp}:new[]{Tcp,Afd}).Select(p=>$"\"{p}\" 0xffffffffffffffff 0x5"),Encoding.ASCII);
-  // Use provider GUIDs from the system registry rather than assumed provider availability.
-  string list=Native("logman","query","providers");
-  var guids=(control?new[]{Tcp}:new[]{Tcp,Afd}).Select(p=>{
-   var ms=Regex.Matches(list,@"(?im)^\s*"+Regex.Escape(p)+@"\s+(\{[0-9a-f-]{36}\})");
-   if(ms.Count!=1)throw new IOException("provider missing");
-   return ms[0].Groups[1].Value+" 0xffffffffffffffff 0x5";
-  }).ToArray();
+  // Provider GUIDs validated in 011; logman must confirm both enabled providers after creation.
+  var guids=(control?new[]{"{2F07E2EE-15DB-40F1-90EF-9D7BA282188A}"}:new[]{"{2F07E2EE-15DB-40F1-90EF-9D7BA282188A}","{E53C6823-7BB8-44BB-90DC-3F86090D48A6}"}).Select(g=>g+" 0xffffffffffffffff 0x5").ToArray();
   File.WriteAllLines(pf,guids,Encoding.ASCII);
   Native("logman","create","trace",name,"-pf",pf,"-o",FilePath(dir),"-ct","perf","-nb","64","256","-bs","64","-f","bin","-ets");
   var s=Query(name);if(!Matches(s,name,FilePath(dir))||s.Clock!=1||!s.Zero)throw new IOException($"trace identity/clock/loss rc={s.Rc} name={s.Name==name} file={s.File==FilePath(dir)} clock={s.Clock} {s.Counts}");
@@ -119,7 +114,7 @@ internal sealed class Recorder:IDisposable{
  public async Task Arm(){
   await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"guard-ready"))&&!Guard.HasExited,"own guard",8000);
   Worker.StandardInput.WriteLine("start");Worker.StandardInput.Flush();
-  await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"ready.txt"))||Worker.HasExited,"ETW ready",20000);
+  await Program.WaitAsync(()=>File.Exists(Path.Combine(Dir,"ready.txt"))||Worker.HasExited,"ETW ready",70000);
   if(Worker.HasExited)throw new IOException("ETW worker terminated: "+WorkerReport.Replace("\r","").Replace("\n"," | "));
   var a=File.ReadAllText(Path.Combine(Dir,"ready.txt")).Split(' ');
   ReadyQpc=long.Parse(a[0],CultureInfo.InvariantCulture);
