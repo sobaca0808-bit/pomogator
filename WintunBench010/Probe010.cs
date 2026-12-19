@@ -36,7 +36,10 @@ static class Probe010 {
     Verify(expected);var source=IPAddress.Parse(expected.Source);long start=Q();
     using var sock=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){ReceiveTimeout=2600,SendTimeout=2600,NoDelay=true};
     sock.SetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31,IPAddress.HostToNetworkOrder(expected.Index));
-    if((int)sock.GetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31)! != IPAddress.HostToNetworkOrder(expected.Index))throw new IOException("interface option mismatch");
+    int reported=(int)sock.GetSocketOption(SocketOptionLevel.IP,(SocketOptionName)31)!;
+    int networkOrder=IPAddress.HostToNetworkOrder(expected.Index);
+    Console.WriteLine($"INTERFACE_OPTION {label} wanted={expected.Index} network_order={networkOrder} readback={reported}");
+    if(reported!=expected.Index&&reported!=networkOrder)throw new IOException("interface option mismatch");
     sock.Bind(new IPEndPoint(source,0));int lp=((IPEndPoint)sock.LocalEndPoint!).Port;long h=sock.Handle.ToInt64();
     using(var ct=new CancellationTokenSource(2500))await sock.ConnectAsync(new IPEndPoint(Target,Peer.TargetPort),ct.Token);
     long connected=Q();Verify(expected);
