@@ -85,7 +85,43 @@ try {
     if(@(Get-NetIPAddress -IPAddress '198.18.240.1' -ErrorAction SilentlyContinue|Where-Object InterfaceIndex -ne $idx).Count -gt 0){throw 'Test address already in use'}
     $env:PMT_TAP_GUID=$guid;$env:PMT_TAP_INDEX="$idx";$env:PMT_TAP_NAME=$name
     Push-Location (Join-Path $root 'native-build/xray-tun')
-    try { & (Join-Path $root 'tap-control.test.exe') -test.run '^TestPmtTapStandaloneHTTPS$' -test.count=1 -test.v -test.timeout=50s 2>&1 | Tee-Object -FilePath (Join-Path $root 'TAP-GO.txt');$testOK=$LASTEXITCODE -eq 0 } finally {Pop-Location}
+    try { & (Join-Path $root 'tap-control.test.exe') '-test.run=^TestPmtTapStandaloneHTTPS 2>&1 | Tee-Object -FilePath (Join-Path $root 'TAP-GO.txt');$testOK=$LASTEXITCODE -eq 0 } finally {Pop-Location}
+    if(!$testOK){throw 'Single TAP HTTPS control failed'}
+} catch {$fail=$_.Exception.Message;Log "CONTROL_ERROR $fail"}
+finally {
+    if($ownedId -and $guid -and $ctl){
+        $now=@(Get-CimInstance Win32_NetworkAdapter | Where-Object {($_.GUID -as [guid]) -eq ($guid -as [guid]) -and $_.PNPDeviceID -eq $ownedId});
+        if($now.Count -eq 1){& $ctl delete $guid | Out-Host;Log "TAP_DELETE_EXIT=$LASTEXITCODE"}
+        else{Log 'TAP_DELETE_SKIPPED ownership no longer verifiable'}
+    }elseif($created){Log 'TAP_DELETE_SKIPPED created device ownership unverified'}
+    if($installAttempted){
+        # Installer transaction belongs only to this run (pre-existing products were refused).
+        $uninstall=if($product){$product}else{'"'+$msi+'"'}
+        $p=Start-Process msiexec.exe -ArgumentList @('/x',$uninstall,'/qn','/norestart',('/L*v "'+(Join-Path $root 'TAP-MSI-UNINSTALL.log')+'"')) -Wait -PassThru
+        Log "MSI_UNINSTALL_EXIT=$($p.ExitCode)"
+        if($p.ExitCode -notin @(0,1605)){if(!$fail){$fail="MSI uninstall failed: $($p.ExitCode)"}}
+    }
+    for($i=0;$i -lt 20;$i++){
+        $after=Snapshot
+        if((Same $before.routes $after.routes) -and (Same $before.dns $after.dns) -and (Same $before.pnp $after.pnp) -and (Same $before.interfaces $after.interfaces)){break};Start-Sleep -Seconds 1
+    }
+    $r=Same $before.routes $after.routes;$d=Same $before.dns $after.dns;$p=Same $before.pnp $after.pnp;$n=Same $before.interfaces $after.interfaces
+    Log "RESTORE_ROUTES=$r DNS=$d PNP=$p INTERFACES=$n"
+    # If the MSI retained its own package, remove only that exact newly installed OEM package without force.
+    if($ownDriverName -and $p -and $driverBefore -notcontains $ownDriverName){
+        $remain=@(Get-WindowsDriver -Online | Where-Object Driver -eq $ownDriverName)
+        if($remain.Count -eq 1 -and $remain[0].OriginalFileName -eq $stageInf){& pnputil.exe /delete-driver $ownDriverName | Out-Host;Log "OWN_DRIVER_UNSTAGE_EXIT=$LASTEXITCODE"}
+    }
+    $driverRestored=Same ($driverBefore|Sort-Object) (@(Get-WindowsDriver -Online|Select-Object -ExpandProperty Driver)|Sort-Object)
+    Log "DRIVER_STORE_RESTORED=$driverRestored"
+    $ordinary=$false;try{$web=Invoke-WebRequest 'https://example.com/' -TimeoutSec 15;$ordinary=$web.StatusCode -eq 200 -and $web.Content.Length -gt 0}catch{}
+    Log "ORDINARY_HTTPS=$ordinary"
+    $mp2=Get-MpComputerStatus;Log "DEFENDER_AFTER RealTime=$($mp2.RealTimeProtectionEnabled) Antivirus=$($mp2.AntivirusEnabled)"
+    $accepted=$testOK -and !$fail -and $r -and $d -and $p -and $n -and $driverRestored -and $ordinary -and $mp2.RealTimeProtectionEnabled -and $mp2.AntivirusEnabled
+    Log "TAP_STAND_ACCEPTED=$accepted"
+    if(!$accepted){throw 'Stand control not accepted'}
+}
+ '-test.count=1' '-test.v' '-test.timeout=50s' 2>&1 | Tee-Object -FilePath (Join-Path $root 'TAP-GO.txt');$testOK=$LASTEXITCODE -eq 0 } finally {Pop-Location}
     if(!$testOK){throw 'Single TAP HTTPS control failed'}
 } catch {$fail=$_.Exception.Message;Log "CONTROL_ERROR $fail"}
 finally {
