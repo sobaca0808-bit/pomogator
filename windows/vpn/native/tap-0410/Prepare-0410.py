@@ -20,7 +20,10 @@ change('route.NextHop = netip.IPv4Unspecified()','route.NextHop = netip.IPv4Unsp
 # Windows TAP requires a reachable gateway address on the interface before installing routes.
 change('retryTimes++\n\tfor _, family :=','''retryTimes++
     if t.tap!=nil {
-        if err=t.luid.SetIPAddressesForFamily(windows.AF_INET,addresses);err!=nil {return errors.New("unable to set TAP ips before routes").Base(err)}
+        ipif,e:=t.luid.IPInterface(windows.AF_INET)
+        if e==nil {ipif.DadTransmits=0;ipif.NLMTU=t.options.MTU;e=ipif.Set()}
+        if e==nil {e=t.luid.SetIPAddressesForFamily(windows.AF_INET,addresses)}
+        if e!=nil {firstErr=errors.New("unable to set TAP ips before routes").Base(e);if e==windows.ERROR_NOT_FOUND {goto startOver};return firstErr}
     }
 \tfor _, family :=''')
 change('if t.adapter != nil {\n\t\tt.adapter.Close()','if t.tap != nil { _=t.tap.Close() }\n\tif t.adapter != nil {\n\t\tt.adapter.Close()')

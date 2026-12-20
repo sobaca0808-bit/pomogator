@@ -612,7 +612,7 @@ Test("TUN cannot report ready with failed DNS even when IPv4 HTTPS is verified",
     var system = new TunChecks(pass, fail, pass);
     var direct = new TunChecks(fail, pass, pass);
     Assert(!system.Success && system.FailedStage == "системное разрешение DNS");
-    Assert(!direct.Success && direct.FailedStage == "запрос к DNS на Wintun");
+    Assert(!direct.Success && direct.FailedStage == "запрос к DNS на TUN");
     Assert(system.Lines().Any(line => line.Contains("DNS_TIMEOUT")));
     var state = new ConnectionState();
     state.Begin();
@@ -729,7 +729,7 @@ Test("Differential diagnosis and Xray event sampling export categories without r
     var pass = new TunProbe(true, "пример успеха", 5);
     var report = new TunChecks(pass, pass, fail, events, fail, pass);
     Assert(!report.Success);
-    Assert(report.Lines().Any(line => line.Contains("Сбой наблюдается на пути через Wintun")));
+    Assert(report.Lines().Any(line => line.Contains("Сбой наблюдается на пути через TUN")));
     Assert(report.Lines().Any(line => line.Contains("HTTPS через локальный вход того же Xray")));
     Assert(new TunChecks(fail, fail, fail, DirectPinned: fail, SameEngine: fail).FailedStage.Contains("VLESS"));
     Assert(new TunChecks(fail, fail, pass, DirectPinned: pass, SameEngine: pass).FailedStage.Contains("DNS"));
@@ -769,7 +769,7 @@ Test("Report Windows packets separately from Xray bytes and preserve unknown/res
     var before = new TunTrafficSample(new TunPacketSample(9, 10, 5, 2, 0, 0), new TunXraySample(3, 0, 4, 0));
     var after = new TunTrafficSample(new TunPacketSample(11, 10, 4, 2, 0, 0), parsed);
     var lines = after.Describe("DNS", before).ToArray();
-    Assert(lines.Any(line => line.Contains("Windows → Wintun: 2") && line.Contains("н/д/0")));
+    Assert(lines.Any(line => line.Contains("Windows → TUN: 2") && line.Contains("н/д/0")));
     Assert(lines.Any(line => line.Contains("байты полезной нагрузки Xray TUN ↑/↓: 28/0")));
     Assert(lines.Any(line => line.Contains("возврат полезной нагрузки")));
 });
@@ -844,6 +844,10 @@ Test("Session PnP identity is exact and current GUID binding is required", () =>
 Test("Crash recovery rejects a foreign route gateway, metric or destination", () => {
     var planned = new HashSet<string> { "198.51.100.53/32" };
     Assert(TunWindows.OwnRoute("198.51.100.53/32|0.0.0.0|0", planned));
+     Assert(TunWindows.OwnRoute("198.51.100.53/32|198.18.240.2|0", planned, tap:true));
+     Assert(!TunWindows.OwnRoute("198.51.100.53/32|198.18.240.2|0", planned));
+     Assert(!TunWindows.OwnRoute("198.51.100.53/32|0.0.0.0|0", planned, tap:true));
+     Assert(!TunWindows.OwnRoute("203.0.113.0/24|198.18.240.2|0", planned, tap:true));
     Assert(!TunWindows.OwnRoute("198.51.100.53/32|192.0.2.1|0", planned));
     Assert(!TunWindows.OwnRoute("198.51.100.53/32|0.0.0.0|15", planned));
     Assert(!TunWindows.OwnRoute("203.0.113.0/24|0.0.0.0|0", planned));

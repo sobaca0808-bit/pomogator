@@ -8,7 +8,7 @@ internal static class PacketTests
         var ids=new HashSet<uint>();
         var layout=PacketComponents.Read("""[{"Components":[{"Name":"Wintun","Id":19,"Properties":[{"Name":"Miniport ifIndex","Value":55}]}]}]""",55,ids);
         var empty=new TcpEvidence(layout,ids).Report(49152);
-        if(!empty.Contains("C19 (IF Wintun)=Wintun") || !empty.Contains("ACK данных оценить нельзя"))throw new Exception(empty);
+        if(!empty.Contains("C19 (IF TUN)=Wintun") || !empty.Contains("ACK данных оценить нельзя"))throw new Exception(empty);
         var trace=new TcpEvidence(labels);
         byte[] response=Convert.FromHexString("45000032000040004006000001010101C612F00101BBC00000000065000000015010000000000000");
         byte[] answer=Convert.FromHexString("450000280000400040060000C612F00101010101C00001BB000000010000006F5010000000000000");
