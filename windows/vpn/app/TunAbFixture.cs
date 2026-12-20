@@ -21,6 +21,25 @@ internal static class TunAbFixture
     internal const string Target="198.51.100.10";
     internal static bool Active => Environment.GetEnvironmentVariable("PMT_AB_FIXTURE")=="1";
     internal static bool Direct {get;set;}
+    internal static string? RollbackMode => Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_MODE");
+
+    // This directory is set only by the isolated runner. Snapshot before releasing the gate.
+    internal static async Task RollbackGate(int index,int pid,CancellationToken token)
+    {
+        if(RollbackMode is not ("normal" or "fault"))
+            throw new InvalidOperationException("Rollback mode missing");
+        var dir=Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_GATE");
+        if(string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            throw new InvalidOperationException("Rollback gate directory missing");
+        var ready=Path.Combine(dir,"READY.txt");
+        var release=Path.Combine(dir,"RELEASE.txt");
+        File.WriteAllText(ready+".tmp",$"{index}|{pid}");
+        File.Move(ready+".tmp",ready);
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        while(!File.Exists(release))
+            await Task.Delay(100,limit.Token);
+    }
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> errors=new();
     private const string RootVariable="PMT_AB_ROOT", PinVariable="PMT_AB_PIN";
     internal static bool Validate(X509Certificate? cert,SslPolicyErrors errors)
@@ -158,7 +177,7 @@ internal static class TunAbFixture
                 new Dictionary<string,string>{{"sni","vless-fixture.test"}});
             Note("Same local nonloopback VLESS backend, raw TLS, same fixture server, same expected 1265-byte GET body; no real user profile");
             Note("Fixture-only DNS redirects resolver UDP to local server; example.com is pinned to documentation IPv4, no public proxy service");
-            Note("B_ATTEMPT=1; A_NOT_RUN");
+            Note("B_ATTEMPT=1; A_NOT_RUN; ROLLBACK_MODE="+RollbackMode);
             bool b=await window.RunAbUi(profile,true,Path.Combine(directory,"B.txt"));
             Note("B="+(b?"PASS":"FAIL"));
             Note("Decision=NO_PACKAGE");

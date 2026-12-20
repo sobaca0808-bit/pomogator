@@ -288,6 +288,32 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 if (engine.ExitCode is { } code) { engine.DrainExitedDiagnostics(); diagnostic.Exited(code); }
                 throw new VpnError(failure);
             }
+#if TUN_AB_UI
+            // Runner-only startup checkpoint. No fault hook in the field assembly.
+            if (TunAbFixture.Active && TunAbFixture.RollbackMode is "normal" or "fault")
+            {
+                if (!direct || !observation.Ready || observation.Index <= 0 || !engine.Running)
+                    throw new VpnError("STAND_ROLLBACK_GATE_UNKNOWN");
+                diagnostic.HelperStage("stand-wintun-ready");
+                await TunAbFixture.RollbackGate(observation.Index, engine.ProcessId, alive.Token);
+                observation = TunWindows.Observe(record);
+                if (!observation.Ready || !engine.Running)
+                    throw new VpnError("STAND_ROLLBACK_GATE_CHANGED");
+                if (TunAbFixture.RollbackMode == "fault")
+                {
+                    // Simulate premature death of only this owned TUN child; never touch a foreign process.
+                    using var child = Process.GetProcessById(engine.ProcessId);
+                    if (!engine.Running || child.HasExited ||
+                        !string.Equals(child.MainModule?.FileName, image, StringComparison.OrdinalIgnoreCase))
+                        throw new VpnError("STAND_FAULT_CHILD_UNKNOWN");
+                    child.Kill(entireProcessTree: false);
+                    if (!child.WaitForExit(5000) || engine.Running)
+                        throw new VpnError("STAND_FAULT_EXIT_UNKNOWN");
+                    diagnostic.HelperStage("stand-fault-confirmed");
+                    throw new VpnError("STAND_CONTROLLED_XRAY_EXIT_AFTER_WINTUN");
+                }
+            }
+#endif
             if (reference is { Before.Success: true } && referenceEndpoint is { } bound && referenceEngine is { Running: true })
             {
                 diagnostic.HelperStage("reference-https-active");

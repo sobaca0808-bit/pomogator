@@ -716,9 +716,14 @@ public partial class MainWindow : Window
         var proof=journal.Any(x=>x.Contains("EXAMPLE_WINTUN_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
             journal.Any(x=>x.Contains("EXAMPLE_PEER ") && x.Contains("scope_confirmed=True"));
         var recovery=abRecord;
-        bool topology=journal.Any(x=>x.Contains(direct?"TUN B · напрямую":"TUN A · VLESS через loopback"));
+        bool controlledFault=TunAbFixture.RollbackMode=="fault";
+        bool faultConfirmed=direct && journal.Any(x=>x.Contains("helper=stand-fault-confirmed")) &&
+            journal.Any(x=>x.Contains("STAND_CONTROLLED_XRAY_EXIT_AFTER_WINTUN"));
+        bool topology=journal.Any(x=>x.Contains(direct?"TUN B · напрямую":"TUN A · VLESS через loopback")) || faultConfirmed;
         AddLog("AB_TOPOLOGY "+(topology?"MATCH":"UNKNOWN"));
-        bool passed=state==Phase.Connected && proof && topology;
+        bool passed=controlledFault ? faultConfirmed && state!=Phase.Connected && !proof :
+            state==Phase.Connected && proof && topology;
+        AddLog($"AB_CONTROLLED_FAULT expected={controlledFault} confirmed={faultConfirmed}");
         AddLog($"AB_UI {state} proof={proof} status={Status.Text}");
         try {
             if(Connection.Active)await StopFromUi();
