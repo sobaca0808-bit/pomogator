@@ -29,7 +29,7 @@ $guid=$null; $ownedId=$null; $ctl=$null; $created=$false; $stageInf=$null; $ownD
 try {
     if($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP){throw 'Only disposable hosted stand allowed'}
     $old=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -match '^OpenVPN')
-    if($old.Count -or @(Get-NetAdapter -IncludeHidden | Where-Object {$_.InterfaceDescription -match '(?i)TAP-Windows|OpenVPN'}).Count){throw 'Existing OpenVPN/TAP installation; stand refuses to proceed'}
+    if($old.Count -or @(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue).Count -or @(Get-NetAdapter -IncludeHidden | Where-Object {$_.InterfaceDescription -match '(?i)TAP-Windows|OpenVPN'}).Count){throw 'Existing OpenVPN/TAP installation; stand refuses to proceed'}
     $msi=Join-Path $work 'OpenVPN-2.7.10-I001-amd64.msi'
     Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile $msi
     Signed $msi 'OpenVPN'
@@ -43,7 +43,15 @@ try {
     if($installed.Count -ne 1 -or $installed[0].PSChildName -notmatch '^\{[0-9a-fA-F-]{36}\}$'){throw 'Unique installed MSI product identity not proven'}
     $product=$installed[0].PSChildName
     Log "MSI_PRODUCT=$product"
-    if(@(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue | Where-Object Status -eq Running).Count){throw 'Unexpected OpenVPN service active'}
+    # The OpenVPN feature supplies tapctl and may create its interactive service.
+    # No such service existed before this MSI; stop only newly installed OpenVPN
+    # services by their exact service names. Security services are never touched.
+    foreach($service in @(Get-CimInstance Win32_Service | Where-Object {$_.Name -like 'OpenVPN*' -and $_.State -eq 'Running'})){
+        if($service.PathName -notmatch '(?i)^"?C:\\Program Files\\OpenVPN\\bin\\openvpnserv(?:2)?\.exe(?:[" ]|$)'){throw "Unexpected service image $($service.Name)"}
+        Stop-Service -Name $service.Name -ErrorAction Stop
+        Log "OWN_OPENVPN_SERVICE_STOPPED=$($service.Name)"
+    }
+    if(@(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue | Where-Object Status -eq Running).Count){throw 'OpenVPN service still active'}
     $ctls=@(Get-ChildItem (Join-Path $env:ProgramFiles 'OpenVPN') -Filter tapctl.exe -Recurse -File)
     if($ctls.Count -ne 1){throw "No unique installed tapctl.exe ($($ctls.Count))"};$ctl=$ctls[0].FullName;Signed $ctl 'OpenVPN'
     $driverNew=@(Get-WindowsDriver -Online | Where-Object {$driverBefore -notcontains $_.Driver -and $_.OriginalFileName -and (Test-Path $_.OriginalFileName) -and (Get-Content $_.OriginalFileName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
