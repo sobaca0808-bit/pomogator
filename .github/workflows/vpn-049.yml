@@ -44,7 +44,19 @@ jobs:
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
           Set-Location native-build/xray-tun
-          go test -mod=readonly ./proxy/tun -run '^TestPmtGVisorTCP
+          go test -mod=readonly ./proxy/tun -run '^TestPmtGVisorTCP$' -v -timeout 90s
+          New-Item ../../engine-output -ItemType Directory -Force | Out-Null
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X github.com/xtls/xray-core/core.build=PMT049-gvisor -s -w -buildid=" -o ../../engine-output/xray-tun.exe ./main
+          & ../../engine-output/xray-tun.exe version
+          Set-Location ../..
+          python -c "import shutil; shutil.make_archive('engine-output/XRAY-TUN-SOURCE','zip','native-build','xray-tun')"
+          Get-FileHash engine-output/* -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-049
+          path: engine-output/
+  verify:
+    needs: native
     runs-on: windows-latest
     timeout-minutes: 18
     strategy:
@@ -130,160 +142,6 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
-          foreach($case in @('normal','fault')) {
-            $r=@(Get-ChildItem proofs/$case -Recurse -Filter NETWORK-ROLLBACK.txt)
-            if($r.Count -ne 1 -or !(Select-String -Quiet -LiteralPath $r[0].FullName -Pattern 'ACCEPTED=True$')){throw "Missing B proof: $case"}
-          }
-          dotnet build windows/vpn/app/PomogatorVpn.csproj -t:Rebuild -c Release -p:TunAbUiFixture=false -o candidate-build
-      - name: Preserve exact corresponding Xray source separately
-        shell: pwsh
-        run: python windows/vpn/stand/Build-049.py --source-only
-      - uses: actions/upload-artifact@v7
-        id: source
-        with:
-          path: runtime-stage/XRAY-TUN-SOURCE.zip
-          archive: false
-          retention-days: 90
-      - name: Build standard ZIP from known working baseline, with freshly compiled B DLLs
-        timeout-minutes: 3
-        shell: pwsh
-        env:
-          SOURCE_ARTIFACT_URL: ${{ steps.source.outputs.artifact-url }}
-        run: python windows/vpn/stand/Build-049.py
-      - name: Require actual Defender protection without exclusions
-        timeout-minutes: 4
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-Protection.ps1
-      - name: Scan newly built ZIP and entire expanded runtime
-        timeout-minutes: 4
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage runtime
-      - name: Staged diagnostic ZIP (not release); exact bytes for protected Chrome
-        uses: actions/upload-artifact@v7
-        id: runtime
-        with:
-          path: runtime-stage/PomogatorVpn-0.4.9-win-x64.zip
-          archive: false
-          retention-days: 30
-      - name: Test real Chrome download, no safety override
-        timeout-minutes: 6
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNTIME_ARTIFACT_ID: ${{ steps.runtime.outputs.artifact-id }}
-        run: |
-          $ErrorActionPreference='Stop'
-          python -m pip install websocket-client==1.8.0
-          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
-          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
-          if($LASTEXITCODE -ne 0){throw 'Chrome did not complete without a warning; stop'}
-      - name: Actual Explorer extraction of downloaded ZIP
-        timeout-minutes: 4
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Extract
-      - name: Ordinary shell launch, read-only observation of any warning
-        timeout-minutes: 4
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Launch
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gvisor-049-delivery-evidence
-          path: |
-            delivery-report/
-            runtime-stage/SHA256.txt
-          if-no-files-found: warn
- -v -timeout 90s
-          New-Item ../../engine-output -ItemType Directory -Force | Out-Null
-          go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X github.com/xtls/xray-core/core.build=PMT049-gvisor -s -w -buildid=" -o ../../engine-output/xray-tun.exe ./main
-          & ../../engine-output/xray-tun.exe version
-          Set-Location ../..
-          python -c "import shutil; shutil.make_archive('engine-output/XRAY-TUN-SOURCE','zip','native-build','xray-tun')"
-          Get-FileHash engine-output/* -Algorithm SHA256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: engine-049
-          path: engine-output/
-  verify:
-    needs: native
-    runs-on: windows-latest
-    timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [normal, fault]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.428
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50544692818
-          name: PomogatorVpn-0.4.8-example-control-win-x64
-          path: working-base
-      - name: Verify the actually previously downloadable baseline and build test-only WPF fixture
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          python windows/vpn/stand/Build-049.py --extract-base
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-offline.txt
-          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
-          Copy-Item base-kit ui-kit -Recurse
-          Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
-      - name: Verify B HTTPS through Wintun and exact rollback
-        shell: pwsh
-        env:
-          PMT_TEST_SCENARIO: ${{ matrix.scenario }}
-        run: '& windows/vpn/stand/B-Rollback.ps1 -Scenario $env:PMT_TEST_SCENARIO'
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gvisor-049-${{ matrix.scenario }}-evidence
-          path: |
-            tests-offline.txt
-            ab-results/NETWORK-ROLLBACK.txt
-            ab-results/B.txt
-            ab-results/AB-summary.txt
-          if-no-files-found: warn
-  package-and-delivery-test:
-    needs: verify
-    runs-on: windows-2022
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.428
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50544692818
-          name: PomogatorVpn-0.4.8-example-control-win-x64
-          path: working-base
-      - uses: actions/download-artifact@v4
-        with:
-          name: gvisor-049-normal-evidence
-          path: proofs/normal
-      - uses: actions/download-artifact@v4
-        with:
-          name: gvisor-049-fault-evidence
-          path: proofs/fault
-      - name: Compile fresh production DLLs from the working source baseline plus verified B edits
-        timeout-minutes: 4
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          $changes=@(git diff --name-only 1f11513743ea5a3dc3054ac33029c0ac6b880f20 HEAD -- windows/vpn/app windows/vpn/core windows/vpn/native windows/vpn/scripts windows/vpn/probe)
-          if($changes.Count){throw "Unexpected production changes vs accepted B source: $changes"}
           foreach($case in @('normal','fault')) {
             $r=@(Get-ChildItem proofs/$case -Recurse -Filter NETWORK-ROLLBACK.txt)
             if($r.Count -ne 1 -or !(Select-String -Quiet -LiteralPath $r[0].FullName -Pattern 'ACCEPTED=True$')){throw "Missing B proof: $case"}
