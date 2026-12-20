@@ -1,14 +1,40 @@
-name: B component provenance and protected antivirus audit
+name: B runtime-only staged acceptance (protected Windows)
 on:
   push:
-    branches: [audit/048-b-component-review]
+    branches: [audit/048-b-runtime-acceptance]
 permissions:
   contents: read
   actions: read
 jobs:
-  audit:
-    runs-on: windows-latest
-    timeout-minutes: 30
+  per-file-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50626442038
+          name: PomogatorVpn-0.4.8-B-rollback-win-x64
+          path: candidate
+      - name: Scan each original file, including unsigned executables and diagnostic files
+        shell: bash
+        run: bash windows/vpn/stand/Audit-B-PerFile-ClamAV.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-per-file-audit
+          path: audit-results/
+          if-no-files-found: warn
+  protected-runtime:
+    needs: per-file-static
+    runs-on: windows-2022
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,16 +49,16 @@ jobs:
           run-id: 50626442038
           name: PomogatorVpn-0.4.8-B-rollback-win-x64
           path: candidate
-      - name: Verify original ZIP and scan unsigned components independently
+      - name: Original ZIP and component-specific Defender scan
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage original
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.428
-      - name: Source and clean rebuild provenance review (no execution)
+      - name: Exact production source and component rebuild comparison
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-SourceReview.ps1
-      - name: Read browser download diagnostics for original artifact only
+      - name: Browser diagnostics for the original blocked download
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,9 +67,71 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
           python windows/vpn/stand/Delivery-ComponentChrome.py original
         continue-on-error: true
+      - name: Preserve corresponding source as a separate exact source archive
+        shell: pwsh
+        run: python windows/vpn/stand/Pack-B-Runtime.py --source-only
+      - uses: actions/upload-artifact@v7
+        id: source
+        with:
+          path: runtime-stage/XRAY-TUN-SOURCE.zip
+          archive: false
+          retention-days: 90
+      - name: Build one runtime-only ZIP from explicit dependency manifest
+        shell: pwsh
+        env:
+          SOURCE_ARTIFACT_URL: ${{ steps.source.outputs.artifact-url }}
+        run: python windows/vpn/stand/Pack-B-Runtime.py
+      - name: Verify the new ZIP and expanded contents before download test
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage runtime
+      - name: Stage exact single ZIP for protected Chrome test, not a release
+        uses: actions/upload-artifact@v7
+        id: runtime
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.8-B-runtime-win-x64.zip
+          archive: false
+          retention-days: 30
+      - name: Protected Chrome download of the one staged runtime artifact; fail on warning
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: ${{ steps.runtime.outputs.artifact-id }}
+        run: python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+      - name: Native Explorer extraction and ordinary WPF launch, only after Chrome PASS
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-RuntimeExplorer.ps1
+      - name: One stand-only B normal control on copy of downloaded runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if(!(Get-MpComputerStatus).RealTimeProtectionEnabled){throw 'Protection not active'}
+          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath delivery-report/tests-offline.txt
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
+          Copy-Item explorer-vpn ui-kit -Recurse
+          Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
+          & windows/vpn/stand/B-Rollback.ps1 -Scenario normal
+          if(!(Get-MpComputerStatus).RealTimeProtectionEnabled){throw 'Protection not active after B control'}
+      - name: Remove only the unaccepted staged executable artifact on failure
+        if: failure() && steps.runtime.outputs.artifact-id != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGED_ID: ${{ steps.runtime.outputs.artifact-id }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $meta=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGED_ID" | ConvertFrom-Json
+          if([string]$meta.workflow_run.id -ne $env:GITHUB_RUN_ID -or $meta.name -ne 'PomogatorVpn-0.4.8-B-runtime-win-x64.zip'){throw 'Staged ID ownership not confirmed; no deletion'}
+          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGED_ID"
+          Write-Host "UNACCEPTED_STAGED_ARTIFACT_REMOVED $env:STAGED_ID"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: component-security-report-only
-          path: delivery-report/
+          name: runtime-acceptance-report-only
+          path: |
+            delivery-report/
+            ab-results/NETWORK-ROLLBACK.txt
+            ab-results/B.txt
+            ab-results/AB-summary.txt
           if-no-files-found: warn

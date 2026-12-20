@@ -123,7 +123,7 @@ try:
             report_diag();raise RuntimeError('Chrome download warning: see DOWNLOAD_UI')
         if any((v.get('data') or {}).get('isDangerous') is True for v in items or []):report_diag();raise RuntimeError('Chrome dangerous flag')
         files=[x for x in downloads.iterdir() if x.is_file() and x.suffix.lower()=='.zip']
-        if len(files)==1 and not list(downloads.glob('*.crdownload')):
+        if len(files)==1 and not list(downloads.glob('*.crdownload')) and any(v.get('data',{}).get('fileName')==files[0].name and v.get('data',{}).get('state')==2 and v.get('data',{}).get('isDangerous') is False and v.get('data',{}).get('dangerType')==0 for v in items or []):
             p=files[0]
             if hashlib.sha256(p.read_bytes()).hexdigest()!=expected:raise RuntimeError('Chrome downloaded artifact hash wrong')
             log('CHROME_DOWNLOADED '+stage+' '+str(p.stat().st_size)+' bytes sha256='+expected)

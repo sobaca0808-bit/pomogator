@@ -10,6 +10,12 @@ try {
  Get-MpComputerStatus | Select AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,IsTamperProtected,AntivirusSignatureVersion | ConvertTo-Json
  $mp | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection | ConvertTo-Json -Depth 4
  try{Update-MpSignature -ErrorAction Stop;Write-Host 'SIGNATURE_UPDATE OK'}catch{Write-Host "SIGNATURE_UPDATE FAILED $($_.Exception.Message); only still-current verified signatures are acceptable"}
+
+ # A failed signature refresh can momentarily restart Defender. Wait for the service (no disabling or exclusions).
+ for($i=0;$i -lt 12;$i++){
+   try { $mp=Get-MpPreference -ErrorAction Stop;break } catch { Write-Host "DEFENDER_SERVICE_WAIT $i $($_.Exception.Message)"; $service=Get-Service WinDefend -ErrorAction SilentlyContinue; if($service -and $service.Status -eq 'Stopped'){try{Start-Service WinDefend -ErrorAction Stop}catch{Write-Host "DEFENDER_START_FAILED $($_.Exception.Message)"}}; Start-Sleep -Seconds 5 }
+ }
+ $mp=Get-MpPreference -ErrorAction Stop
  # ONLY strengthen protection on the disposable hosted VM, never on a real user's PC.
  foreach($property in @('ExclusionPath','ExclusionExtension','ExclusionProcess','ExclusionIpAddress')){
    $values=@($mp.$property | Where-Object {$_})
