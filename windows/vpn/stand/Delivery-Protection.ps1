@@ -15,10 +15,21 @@ try {
    if($values.Count){$parameters=@{ErrorAction='Stop'};$parameters[$property]=$values;Remove-MpPreference @parameters}
  }
  Set-MpPreference -DisableAutoExclusions $true -DisableArchiveScanning $false -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -PUAProtection Enabled
- Update-MpSignature -ErrorAction Stop
- Start-Sleep -Seconds 5
- $m=Get-MpComputerStatus
- $p=Get-MpPreference
+ # Defender can restart its engine after the protective settings change. Wait for actual status.
+ $m=$null;$p=$null
+ for($i=0;$i -lt 12;$i++){
+   Start-Sleep -Seconds 5
+   try{
+     $m=Get-MpComputerStatus -ErrorAction Stop
+     $p=Get-MpPreference -ErrorAction Stop
+     Write-Host "PROTECTION_POLL $i enabled=$($m.AntivirusEnabled) realtime=$($m.RealTimeProtectionEnabled) onaccess=$($m.OnAccessProtectionEnabled) behavior=$($m.BehaviorMonitorEnabled) ioav=$($m.IoavProtectionEnabled) exclusions=$(@($p.ExclusionPath|Where-Object {$_}).Count)"
+     if($m.AntivirusEnabled -and $m.AMServiceEnabled -and $m.RealTimeProtectionEnabled -and $m.OnAccessProtectionEnabled -and $m.BehaviorMonitorEnabled -and $m.IoavProtectionEnabled){break}
+   }catch{Write-Host "PROTECTION_POLL $i STATUS_RPC_FAILURE $($_.Exception.Message)"}
+ }
+ if(!$m -or !$p){throw 'Defender status not available after enabling protective settings'}
+ try{Update-MpSignature -ErrorAction Stop;Write-Host 'SIGNATURE_UPDATE OK'}catch{Write-Host "SIGNATURE_UPDATE FAILED $($_.Exception.Message); only still-current verified signatures are acceptable"}
+ $m=Get-MpComputerStatus -ErrorAction Stop
+ $p=Get-MpPreference -ErrorAction Stop
  $m | Select AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled,IsTamperProtected,AMRunningMode,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AntivirusSignatureAge | ConvertTo-Json | Set-Content (Join-Path $out 'defender-status.json')
  $p | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection,MAPSReporting,SubmitSamplesConsent | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'defender-preferences.json')
  Get-Content (Join-Path $out 'defender-status.json')
