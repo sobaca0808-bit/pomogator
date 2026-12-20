@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   tap-proof:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 18
     env:
       CGO_ENABLED: '0'
