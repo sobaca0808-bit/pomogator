@@ -1,7 +1,7 @@
-name: 0.4.8 · Example HTTPS isolated diagnostic
+name: 0.4.8 · direct VLESS A/B in real WPF window
 on:
   push:
-    branches: [test/048-example-control]
+    branches: [test/048-direct-vless-ab]
 permissions:
   contents: read
   actions: read
@@ -22,45 +22,54 @@ jobs:
           run-id: 49759924178
           name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
           path: base-kit
-      - name: Verify the original binaries
+      - name: Verify exact original Windows binaries
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
             'xray-tun.exe'='7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'
             'wintun.dll'='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
-            'PomogatorVpn.exe'='8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'
-            'PomogatorVpn.dll'='cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'
-            'Core.dll'='36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'
             'xray.exe'='1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
+            'Core.dll'='36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'
+            'PomogatorVpn.exe'='8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'
           }
           foreach($k in $pins.Keys){
             $hash=(Get-FileHash "base-kit/$k" -Algorithm SHA256).Hash.ToLowerInvariant()
             if($hash -ne $pins[$k]){throw "Base hash mismatch: $k $hash"}
             Write-Host "ORIGINAL $k $hash"
           }
-      - name: Compile diagnostic assembly and run tests
+      - name: Offline regression and actual WPF runner build
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
-          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -o diag-build
           dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-offline.txt
-      - name: Verify actual Wintun packet proof on isolated fixture
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
+          Copy-Item base-kit ui-kit -Recurse
+          Copy-Item ui-build/PomogatorVpn.dll ui-kit/PomogatorVpn.dll -Force
+      - name: One A and one B in normal application window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List
+          $out=Join-Path $PWD 'ab-results'
+          New-Item $out -ItemType Directory
+          $p=Start-Process -FilePath "$pwd/ui-kit/PomogatorVpn.exe" -ArgumentList '--ab-ui',"`"$out`"" -WorkingDirectory "$pwd/ui-kit" -PassThru
+          if(!$p.WaitForExit(360000)){throw 'UI fixture exceeded deadline; no package'}
+          Get-ChildItem $out -Filter '*.txt' | ForEach-Object { Write-Host "== $($_.Name) =="; Get-Content $_.FullName }
+          if($p.ExitCode -ne 0){throw "UI fixture exit $($p.ExitCode); no package"}
+          if(!(Select-String -Quiet -Path "$out/AB-summary.txt" -Pattern '^B=PASS$')){throw 'No proven B'}
+          if(!(Select-String -Quiet -Path "$out/B.txt" -Pattern 'AB_RESTORE True') -or !(Select-String -Quiet -Path "$out/B.txt" -Pattern 'AB_ORDINARY_HTTPS True')){throw 'B cleanup not confirmed'}
+      - name: Build candidate without fixture code and package
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List
-          $env:POMOGATOR_TEST_EXAMPLE_CAPTURE='1'
-          $env:POMOGATOR_TEST_TUN_XRAY=(Resolve-Path base-kit/xray-tun.exe).Path
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-wintun.txt
-      - name: Package separately with unchanged core and runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -t:Rebuild -c Release -p:TunAbUiFixture=false -o candidate-build
+          $bytes=[IO.File]::ReadAllBytes("$pwd/candidate-build/PomogatorVpn.dll")
+          if([Text.Encoding]::Unicode.GetString($bytes).Contains('PMT_AB_FIXTURE') -or [Text.Encoding]::UTF8.GetString($bytes).Contains('TunAbFixture')){throw 'Fixture code in field assembly'}
           Copy-Item base-kit package -Recurse
-          Copy-Item diag-build/PomogatorVpn.dll package/PomogatorVpn.dll -Force
+          Copy-Item candidate-build/PomogatorVpn.dll package/PomogatorVpn.dll -Force
           foreach($file in Get-ChildItem base-kit -File -Recurse){
             $rel=[IO.Path]::GetRelativePath((Resolve-Path base-kit).Path,$file.FullName)
             if($rel -eq 'PomogatorVpn.dll'){continue}
@@ -69,23 +78,25 @@ jobs:
           Rename-Item package/build-info.json BASE-4af6016-build-info.json
           Rename-Item package/SHA256SUMS.txt BASE-4af6016-SHA256SUMS.txt
           Rename-Item package/TEST-RESULTS.txt BASE-4af6016-TEST-RESULTS.txt
-          Copy-Item windows/vpn/EXAMPLE-CONTROL-RU.txt package/
-          Copy-Item tests-offline.txt,tests-wintun.txt package/
-          @{version='0.4.8'; variant='example-control'; base='4af6016af241c89ae12ca1e2a29bc5e6d3aad202'; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; binaries=@(Get-ChildItem package -File -Include *.exe,*.dll -Recurse|ForEach-Object{@{name=$_.Name;sha256=(Get-FileHash $_.FullName).Hash}})} | ConvertTo-Json -Depth 4 | Set-Content package/build-info.json -Encoding utf8
+          Copy-Item windows/vpn/DIRECT-VLESS-AB-RU.txt package/
+          Copy-Item tests-offline.txt,ab-results/*.txt package/
+          @{version='0.4.8'; variant='direct-vless-B'; base='4d617c3481abac37e391ff6c45584729032e95f8'; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; binaries=@(Get-ChildItem package -File -Include *.exe,*.dll -Recurse|ForEach-Object{@{name=$_.Name;sha256=(Get-FileHash $_.FullName).Hash}})} | ConvertTo-Json -Depth 4 | Set-Content package/build-info.json -Encoding utf8
           $root=(Resolve-Path package).Path
           Get-ChildItem package -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($root,$_.FullName))" } | Set-Content package/SHA256SUMS.txt -Encoding utf8
           New-Item delivery -ItemType Directory
-          Compress-Archive -Path package/* -DestinationPath delivery/PomogatorVpn-0.4.8-example-control-win-x64.zip
-          $hash=(Get-FileHash delivery/PomogatorVpn-0.4.8-example-control-win-x64.zip).Hash.ToLowerInvariant()
-          "$hash  PomogatorVpn-0.4.8-example-control-win-x64.zip" | Tee-Object -FilePath delivery/SHA256.txt
+          Compress-Archive -Path package/* -DestinationPath delivery/PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip
+          $hash=(Get-FileHash delivery/PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip).Hash.ToLowerInvariant()
+          "$hash  PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip" | Tee-Object -FilePath delivery/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PomogatorVpn-0.4.8-example-control-win-x64
+          name: PomogatorVpn-0.4.8-direct-vless-B-win-x64
           path: delivery/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: example-control-test-logs
-          path: tests-*.txt
+          name: direct-vless-ab-protocol
+          path: |
+            tests-offline.txt
+            ab-results/*.txt
           if-no-files-found: ignore

@@ -13,6 +13,29 @@ const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
 Test("PktMon tuple, ACK boundary, drop and reset direction", PacketTests.Verify);
+Test("Direct VLESS changes only vpn outbound, keeping all TUN routes, filters, DNS and control rules", () => {
+    var id=Guid.NewGuid();var peer=IPAddress.Parse("203.0.113.71");var source=IPAddress.Parse("192.0.2.31");
+    var profile=Profiles.Parse(Base+"?security=tls&sni=server.example");
+    var control=new TunControlEndpoint(34003,"fixture","fixture","1.1.1.1",443);
+    var a=System.Text.Json.Nodes.JsonNode.Parse(TunConfig.Engine(id,peer,source,"Fixture uplink",profile,34001,34002,control,TunConfig.Link(34004,Guid.NewGuid())))!;
+    var b=System.Text.Json.Nodes.JsonNode.Parse(TunConfig.Engine(id,peer,source,"Fixture uplink",profile,34001,34002,control))!;
+    Assert(a["outbounds"]![0]!["settings"]!["vnext"]![0]!["address"]!.GetValue<string>()=="127.0.0.1");
+    var outbound=b["outbounds"]![0]!;
+    Assert(outbound["protocol"]!.GetValue<string>()=="vless" && outbound["settings"]!["vnext"]![0]!["address"]!.GetValue<string>()==peer.ToString());
+    Assert(outbound["sendThrough"]!.GetValue<string>()==source.ToString() &&
+        outbound["streamSettings"]!["sockopt"]!["interface"]!.GetValue<string>()=="Fixture uplink");
+    a["outbounds"]![0]=outbound.DeepClone();
+    Assert(System.Text.Json.Nodes.JsonNode.DeepEquals(a,b));
+});
+Test("Peer proof needs established socket on expected source, route outside Wintun, no contrary source", () => {
+    var good=PeerTcp.Seen|PeerTcp.Established|PeerTcp.ExpectedSource;
+    Assert(TunExampleProbe.PeerConfirmed(good,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good|PeerTcp.TunSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good|PeerTcp.OtherSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good,18,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(PeerTcp.Seen|PeerTcp.ExpectedSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(PeerTcp.None,7,7,18));
+});
 Test("Example gate requires TLS, route, exact Wintun packet evidence, cleanup and single connection", () => {
     Assert(TunExampleProbe.Accepted(true,true,true,true,true));
     for(int i=0;i<5;i++){

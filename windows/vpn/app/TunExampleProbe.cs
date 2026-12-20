@@ -17,6 +17,11 @@ internal static class TunExampleProbe
     internal static bool Accepted(bool https,bool sameInterface,bool packetMatch,bool cleanup,bool oneConnection) =>
         https && sameInterface && packetMatch && cleanup && oneConnection;
 
+    internal static bool PeerConfirmed(PeerTcp flags,int route,int uplink,int wintun) =>
+        route==uplink && uplink>0 && route!=wintun &&
+        flags.HasFlag(PeerTcp.ExpectedSource|PeerTcp.Established|PeerTcp.Seen) &&
+        (flags&(PeerTcp.TunSource|PeerTcp.OtherSource))==0;
+
     internal static async Task<TunProbe> Run(TunSession session,CancellationToken token,Action<string> log)
     {
         var time=Stopwatch.StartNew();
@@ -41,6 +46,27 @@ internal static class TunExampleProbe
         SslPolicyErrors? policy=null;
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        // Use the existing owner/tuple TCP table sampling; no second capture.
+        PeerTcp seen=PeerTcp.None;
+        using var sampleStop=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        async Task SamplePeer()
+        {
+            if(!session.PeerTcpTransport)return;
+            var peer=IPAddress.Parse(session.Record.Peer);
+            var source=IPAddress.Parse(session.Record.Before.SourceIpv4!);
+            try
+            {
+                while(!sampleStop.IsCancellationRequested)
+                {
+                    if(WindowsLifetime.ReadPeerTcp(session.CarrierPid,peer,session.PeerPort,source) is { } flags)
+                        seen|=flags;
+                    await Task.Delay(20,sampleStop.Token);
+                }
+            }
+            catch(OperationCanceledException) when(sampleStop.IsCancellationRequested){}
+            catch(Exception){seen=PeerTcp.None;}
+        }
+        var peerSample=SamplePeer();
         try
         {
             if(!RouteMatches())throw new VpnError("EXAMPLE_ROUTE_MISMATCH_BEFORE_CONNECT");
@@ -50,7 +76,15 @@ internal static class TunExampleProbe
             // Same policy as the standard Windows TLS client: no untrusted certificates,
             // no name mismatch, no missing certificate.
             handler.SslOptions.RemoteCertificateValidationCallback=(_,cert,_,errors)=>{
-                policy=errors;return cert!=null && errors==SslPolicyErrors.None;
+                policy=errors;
+#if TUN_AB_UI
+                if(TunAbFixture.Active) {
+                    var valid=TunAbFixture.Validate(cert, errors);
+                    if(valid)policy=SslPolicyErrors.None;
+                    return valid;
+                }
+#endif
+                return cert!=null && errors==SslPolicyErrors.None;
             };
             handler.ConnectCallback=async (context,ct)=>{
                 if(Interlocked.Increment(ref connections)!=1 || context.DnsEndPoint.Port!=443 ||
@@ -83,11 +117,16 @@ internal static class TunExampleProbe
             using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
             stage="чтение ответа HTTP";
             await using var stream=await response.Content.ReadAsStreamAsync(deadline.Token);
-            var b=new byte[1];
-            int count=await stream.ReadAsync(b.AsMemory(),deadline.Token);
-            https=response.StatusCode==HttpStatusCode.OK && count==1 && policy==SslPolicyErrors.None;
+            var b=new byte[4096];
+            int count=0,n;
+            while((n=await stream.ReadAsync(b.AsMemory(),deadline.Token))>0)
+            {
+                count+=n;
+                if(count>65536)throw new VpnError("EXAMPLE_BODY_LIMIT");
+            }
+            https=response.StatusCode==HttpStatusCode.OK && count>0 && policy==SslPolicyErrors.None;
             route=RouteMatches();
-            outcome=$"HTTP {(int)response.StatusCode} · TLS={policy?.ToString()??"UNKNOWN"} · данные ответа={count>0} · route_after={route}";
+            outcome=$"HTTP {(int)response.StatusCode} · TLS={policy?.ToString()??"UNKNOWN"} · body_bytes={count} · route_after={route}";
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){log("EXAMPLE_CANCELLED пользователем; штатное отключение");throw;}
         catch(OperationCanceledException){outcome=$"EXAMPLE_TIMEOUT · этап {stage} · TLS={policy?.ToString()??"UNKNOWN"}";}
@@ -105,6 +144,8 @@ internal static class TunExampleProbe
         }
         finally
         {
+            sampleStop.Cancel();
+            await peerSample;
             if(!token.IsCancellationRequested)
             {
                 var report=await session.SampleEvents(token,FinishCommand+port);
@@ -114,8 +155,12 @@ internal static class TunExampleProbe
             }
         }
         token.ThrowIfCancellationRequested();
-        route=route && RouteMatches();
-        var accepted=Accepted(https,route,packet,clean,connections==1);
-        return new(accepted,$"{(accepted?"EXAMPLE_WINTUN_CONFIRMED":"EXAMPLE_WINTUN_NOT_CONFIRMED")} · {outcome} · IF={expectedIndex} · порт={port} · packets={packet} · cleanup={clean} · route_final={route} · connects={connections}",time.ElapsedMilliseconds);
+        var routeFinal=RouteMatches();
+        var peerRoute=TunWindows.Index(IPAddress.Parse(session.Record.Peer));
+        var external=PeerConfirmed(seen,peerRoute,session.Record.Before.Uplink,expectedIndex);
+        log("EXAMPLE_PEER "+TunConnectivity.PeerLine(seen,peerRoute,session.Record.Before.Uplink)+
+            $" · PID={session.CarrierPid} · scope_confirmed={external} · transport_tcp={session.PeerTcpTransport}");
+        var accepted=Accepted(https,route&&routeFinal,packet,clean,connections==1) && external;
+        return new(accepted,$"{(accepted?"EXAMPLE_WINTUN_CONFIRMED":"EXAMPLE_WINTUN_NOT_CONFIRMED")} · {outcome} · IF={expectedIndex} · порт={port} · packets={packet} · cleanup={clean} · route_after_read={route} · route_final={routeFinal} · peer_scope={external} · connects={connections}",time.ElapsedMilliseconds);
     }
 }

@@ -13,7 +13,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Pomogator.Vpn;
 
-internal sealed record TunRequest(string Peer, Profile? Profile, bool Recover, TunBaseline Before, bool Lab = false);
+internal sealed record TunRequest(string Peer, Profile? Profile, bool Recover, TunBaseline Before, bool Lab = false, bool Direct = true);
 internal sealed record TunReply(bool Success, string Message, TunObservation? Observation = null, string? EngineNote = null,
     int DiagnosticsPort = 0, int EnginePid = 0, TunControlEndpoint? Control = null,
     int Sequence = 0, string[]? Events = null, TunReference? Reference = null, int CarrierPid = 0);
@@ -33,6 +33,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     internal int CarrierPid { get; private set; }
     internal int EnginePid { get; private set; }
     internal int PeerPort { get; private set; }
+    internal bool PeerTcpTransport { get; private set; }
     internal TunControlEndpoint? Control { get; private set; }
     internal TunReference? Reference { get; private set; }
     internal TunRecovery Record { get; } = record;
@@ -45,10 +46,15 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     {
         Lab=lab;
         PeerPort = profile.Port;
+        PeerTcpTransport = !TunEgress.UsesQuic(profile);
         if (TunWindows.OtherVpn()) throw new VpnError("Найден другой VPN или UBoost. Выберите локальный прокси либо завершите другой VPN самостоятельно.");
         if (File.Exists(LocalData.TunRecovery) || !TunWindows.Vacant(Record)) throw new VpnError("Имя или идентификатор интерфейса TUN уже занят.");
         LocalData.Save(LocalData.TunRecovery, Record);
-        await Exchange(new TunRequest(Record.Peer, profile with { Full = null }, false, Record.Before, lab), token);
+        bool direct = true;
+#if TUN_AB_UI
+        if (TunAbFixture.Active) direct = TunAbFixture.Direct;
+#endif
+        await Exchange(new TunRequest(Record.Peer, profile with { Full = null }, false, Record.Before, lab, direct), token);
     }
 
     internal async Task RestoreAsync(CancellationToken token)
@@ -210,6 +216,10 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             var image = Path.Combine(AppContext.BaseDirectory, TunConfig.Executable);
             TunReference? reference = null;
             TunControlEndpoint? referenceEndpoint = null;
+            bool direct = true;
+#if TUN_AB_UI
+            if (TunAbFixture.Active) direct = request.Direct;
+#endif
             var linkId = Guid.NewGuid();
             int linkPort = Xray.FreePort();
             {
@@ -217,8 +227,12 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 do { referencePort = Xray.FreePort(); } while (referencePort == linkPort);
                 var endpoint = referenceEndpoint = PrivateControl(referencePort);
                 var transportConfig = TunConfig.UplinkOutbound(peer, source, uplink, profile);
+                var referenceConfig = TunConfig.Carrier(endpoint, linkPort, linkId, transportConfig);
+#if TUN_AB_UI
+                if (TunAbFixture.Active) referenceConfig = TunAbFixture.Adapt(referenceConfig);
+#endif
                 var referenceStart = Xray.StartAsync(image,
-                    TunConfig.Carrier(endpoint, linkPort, linkId, transportConfig),
+                    referenceConfig,
                     endpoint.Port, alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, startupSeconds: 8);
                 if (await Task.WhenAny(referenceStart, runtime) == runtime) alive.Cancel();
                 referenceEngine = await referenceStart;
@@ -241,7 +255,11 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             do { controlPort = Xray.FreePort(); } while (controlPort == port || controlPort == diagnosticsPort);
             var control = PrivateControl(controlPort);
             launchingTun = true;
-            var config = TunConfig.Engine(id, peer, source, uplink, profile, port, diagnosticsPort, control, TunConfig.Link(linkPort, linkId));
+            var config = TunConfig.Engine(id, peer, source, uplink, profile, port, diagnosticsPort, control,
+                direct ? null : TunConfig.Link(linkPort, linkId));
+#if TUN_AB_UI
+            if (TunAbFixture.Active) config = TunAbFixture.Adapt(config);
+#endif
             var start = Xray.StartAsync(image, config, port,
                 alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: request.Lab ? 50 : 24,
                 diagnosticLine: diagnostic.Read, startupExit: diagnostic.Exited,
@@ -272,10 +290,10 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             }
             if (referenceEngine is not { Running: true } || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
                 throw new VpnError("Транспорт VLESS остановлен.");
-            var note = "Отдельный VLESS без Mux" +
+            var note = (direct ? "TUN B · напрямую в VLESS (без loopback-звена)" : "TUN A · VLESS через loopback-звено") +
                 (request.Lab ? " · пошаговый эксперимент" : " · единая транзакция") + " · " + diagnostic.Stages;
             await Send(channel, new TunReply(true, "", observation, EngineNote: note, DiagnosticsPort: diagnosticsPort,
-                EnginePid: engine.ProcessId, Control: control, Reference: reference, CarrierPid: referenceEngine.ProcessId), boot.Token);
+                EnginePid: engine.ProcessId, Control: control, Reference: reference, CarrierPid: direct ? engine.ProcessId : referenceEngine.ProcessId), boot.Token);
             Task<string[]>? wfp = null;
             while (engine.Running && referenceEngine.Running)
             {
@@ -296,7 +314,12 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                             try
                             {
                                 using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(4));
-                                var addresses=await Dns.GetHostAddressesAsync(TunExampleProbe.Host,AddressFamily.InterNetwork,deadline.Token);
+                                IPAddress[] addresses;
+#if TUN_AB_UI
+                                if(TunAbFixture.Active) addresses=[IPAddress.Parse(TunAbFixture.Target)];
+                                else
+#endif
+                                addresses=await Dns.GetHostAddressesAsync(TunExampleProbe.Host,AddressFamily.InterNetwork,deadline.Token);
                                 var target=addresses.FirstOrDefault(x=>!x.Equals(peer) && !IPAddress.IsLoopback(x) &&
                                     TunWindows.Index(x)==observation.Index);
                                 if(target==null)lines=["EXAMPLE_ROUTE_UNKNOWN no eligible IPv4 for example.com"];

@@ -385,12 +385,15 @@ internal static class TunConnectivity
         string outcome;
         try
         {
-            using var client = open((_, _, chain, errors) =>
+            using var client = open((_, cert, chain, errors) =>
             {
                 certificateSeen=true;
                 certificate = errors;
                 if (errors != SslPolicyErrors.None && chain != null)
                     chainStatus = string.Join(", ", chain.ChainStatus.Select(status => status.Status));
+                #if TUN_AB_UI
+                if(TunAbFixture.Active) return TunAbFixture.Validate(cert, errors);
+                #endif
                 return errors == SslPolicyErrors.None;
             });
             // Known IP keeps this probe independent of DNS. The URI supplies the real SNI and certificate name.

@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.8 · диагностический контроль example.com";
+        Title = "ПОМОГАТОР VPN 0.4.8 · прямой VLESS (кандидат B)";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -291,7 +291,7 @@ public partial class MainWindow : Window
             ? "  |  " + Uptime(DateTimeOffset.Now - active) : "");
         CoreCheck.Text = CheckText("Xray", Check.Xray);
         ProxyCheck.Text = CheckText("Локальный прокси", Check.Proxy);
-        TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток Wintun подтверждены; исходная проверка не прошла." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
+        TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток Wintun подтверждены; исходные проверки см. в журнале." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
             ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через Wintun", Check.Https)
             : CheckText("HTTPS через VLESS", Check.Https);
         SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
@@ -445,7 +445,11 @@ public partial class MainWindow : Window
             Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var tunMode = WantsTun;
         bool lab = tunMode && labRunning;
-        if (!lab && tunMode && MessageBox.Show(this,
+        bool confirmTun = true;
+#if TUN_AB_UI
+        confirmTun = !TunAbFixture.Active; // Only the isolated UI runner, never the field build.
+#endif
+        if (confirmTun && !lab && tunMode && MessageBox.Show(this,
             "Запустить TUN с правами администратора? Wintun создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
             "IPv6 будет блокироваться до завершения. Для TUN весь публичный трафик идёт через выбранный VLESS. " +
             "Прямые правила полного профиля применяются в режимах прокси. Во время сеанса могут быть недоступны DNS-запросы через ICS.",
@@ -577,12 +581,17 @@ public partial class MainWindow : Window
                     tunStage = tunChecks.FailedStage;
                     if (lab) throw new VpnError(tunChecks.Failure);
                     AddLog("Исходные проверки не прошли: " + tunChecks.Failure);
-                    tunStage = "однократный HTTPS example.com перед откатом";
+                }
+                // Compare both topologies using the same actual tuple proof,
+                // even if the old aggregate HTTPS checks passed.
+                if (!lab)
+                {
+                    tunStage = "однократный HTTPS example.com через Wintun";
                     Detail.Text = "Один дополнительный HTTPS example.com через Wintun…";
                     example = await TunExampleProbe.Run(tun, source.Token, AddLog);
                     AddLog(example.Line("Дополнительная проба"));
                     if (!example.Success)
-                        throw new VpnError(tunChecks.Failure + " · " + example.Outcome);
+                        throw new VpnError((tunChecks.Success ? "" : tunChecks.Failure + " · ") + example.Outcome);
                 }
                 tunStage = "повторное подтверждение интерфейса и маршрутов после проверки трафика";
                 var finalObservation = TunWindows.Observe(recovery);
@@ -593,7 +602,7 @@ public partial class MainWindow : Window
                 }
                 if (!TunWindows.Same(recovery.Before, TunWindows.Capture(peer!)))
                     throw new VpnError("Состояние исходного интерфейса изменилось во время проверки TUN.");
-                tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на Wintun; прежние проверки не прошли." :
+                tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на Wintun; прежние проверки см. в журнале." :
                     "TUN: интерфейс, маршруты, системный DNS и HTTPS через Wintun подтверждены. IPv6 блокируется.";
                 peerHost = profile.Host;
                 nextPeerCheck = Environment.TickCount64 + 120000;
@@ -610,7 +619,7 @@ public partial class MainWindow : Window
             lastCheck = DateTimeOffset.Now;
             Connection.Record(Check.Https, CheckResult.Passed);
             AddLog(example == null ? $"HTTPS через выбранный VLESS подтверждён за {Math.Round(result.TotalMilliseconds)} мс." :
-                "EXAMPLE · контрольный HTTPS подтверждён; исходные проверки остаются в журнале как неуспешные.");
+                "EXAMPLE · контрольный HTTPS подтверждён; исходные проверки остаются в журнале.");
 
             stage = Check.Xray;
             source.Token.ThrowIfCancellationRequested();
@@ -683,6 +692,47 @@ public partial class MainWindow : Window
             if (closeRequested) Close();
         }
     }
+
+#if TUN_AB_UI
+    internal async Task<bool> RunAbUi(Profile profile,bool direct,string report)
+    {
+        if(!TunAbFixture.Active || !IsVisible || Connection.Active || busy || proxy.HasRecovery || File.Exists(LocalData.TunRecovery))
+            throw new InvalidOperationException("UI fixture not clean/visible");
+        TunAbFixture.Direct=direct;
+        ProfilesList.Clear();
+        ProfilesList.Add(profile);
+        Servers.SelectedIndex=0;
+        TunMode.IsChecked=true;
+        journal.Clear();
+        AddLog("AB UI "+(direct?"B":"A")+" · окно открыто; режим TUN; старт штатного ConnectAsync");
+        var before=TunWindows.Capture(IPAddress.Parse(profile.Host));
+        await ConnectAsync(Connect);
+        var state=Connection.Phase;
+        var proof=journal.Any(x=>x.Contains("EXAMPLE_WINTUN_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
+            journal.Any(x=>x.Contains("EXAMPLE_PEER ") && x.Contains("scope_confirmed=True"));
+        var recovery=tun?.Record;
+        bool passed=state==Phase.Connected && proof;
+        AddLog($"AB_UI {state} proof={proof} status={Status.Text}");
+        try {
+            if(Connection.Active)await StopFromUi();
+        }
+        finally {
+            var clean=(recovery==null||TunWindows.Clean(recovery)) && !File.Exists(LocalData.TunRecovery) &&
+                TunWindows.MatchesBaseline(before,TunWindows.Capture(IPAddress.Parse(profile.Host)));
+            AddLog($"AB_RESTORE {clean} phase={Connection.Phase}");
+            bool ordinary=false;
+            try {
+                using var http=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false});
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                ordinary=await InternetHealth.ProbeAsync(http,timeout.Token)!=null;
+            }catch{}
+            AddLog($"AB_ORDINARY_HTTPS {ordinary}");
+            File.WriteAllLines(report,journal,Encoding.UTF8);
+            if(!clean||!ordinary)throw new InvalidOperationException("UI fixture cleanup or ordinary HTTPS missing");
+        }
+        return passed;
+    }
+#endif
 
     private static int DistinctPort(params int[] reserved)
     {
