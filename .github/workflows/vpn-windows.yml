@@ -40,9 +40,27 @@ jobs:
           run-id: 50626442038
           name: PomogatorVpn-0.4.8-B-rollback-win-x64
           path: candidate
-      - name: Original ZIP and component-specific Defender scan
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50650635394
+          name: runtime-acceptance-report-only
+          path: original-windows-proof
+      - name: Reuse completed Defender scan evidence for the same original SHA-256
         shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage original
+        run: |
+          $ErrorActionPreference='Stop'
+          $logs=@(Get-ChildItem original-windows-proof -Recurse -File -Filter defender-original-full.log)
+          $gates=@(Get-ChildItem original-windows-proof -Recurse -File -Filter defender-original-gate.txt)
+          if($logs.Count -ne 1 -or $gates.Count -ne 1){throw 'Previous original scan evidence absent'}
+          $log=Get-Content $logs[0].FullName -Raw
+          if((Get-Content $gates[0].FullName -Raw).Trim() -ne 'PASS'){throw 'Previous original scan gate absent'}
+          foreach($name in @('original-zip','original-expanded','component-PomogatorVpn.exe','component-PomogatorVpn.dll','component-Core.dll','component-xray.exe','component-xray-tun.exe','component-wintun.dll','component-AckCheck.exe','component-AckCheck.dll','component-WindowsProbe.exe')){if(!$log.Contains("SCAN_VERIFIED $name")){throw "Missing previous verified scan $name"}}
+          $hash=(Get-FileHash candidate/PomogatorVpn-0.4.8-B-rollback-win-x64.zip).Hash.ToLowerInvariant()
+          if($hash -ne '9528bd2d0a456b00834f6ccfae95557ff669aa12636ed0c7f6763366b76e838c'){throw 'Wrong original archive'}
+          python windows/vpn/stand/Inspect-DeliveryZip.py candidate/PomogatorVpn-0.4.8-B-rollback-win-x64.zip candidate-expanded
+          if($LASTEXITCODE -ne 0){throw 'Original verification/extraction failed'}
+          Write-Host 'ORIGINAL_DEFENDER_EVIDENCE_REUSED exact SHA-256; new runtime will be scanned on this protected host'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.428

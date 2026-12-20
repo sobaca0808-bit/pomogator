@@ -19,13 +19,13 @@ assert deps<=old.keys() and len(deps)==240
 # Keep all runtime satellite libraries, even if they are not enumerated in deps.json.
 satellites={k for k in old if re.fullmatch(r'[^/]+/[^/]+\.resources\.dll',k)}
 assert len(satellites)==221
-extra={'PomogatorVpn.exe','PomogatorVpn.deps.json','PomogatorVpn.runtimeconfig.json','xray.exe','xray-tun.exe','wintun.dll','geoip.dat','geosite.dat','WINTUN-LICENSE.txt','XRAY-LICENSE.txt','XRAY-TUN-NOTICE.txt','B-ROLLBACK-README-RU.txt'}
+extra={'PomogatorVpn.exe','WindowsProbe.exe','PomogatorVpn.deps.json','PomogatorVpn.runtimeconfig.json','xray.exe','xray-tun.exe','wintun.dll','geoip.dat','geosite.dat','WINTUN-LICENSE.txt','XRAY-LICENSE.txt','XRAY-TUN-NOTICE.txt','B-ROLLBACK-README-RU.txt'}
 keep=deps|satellites|extra
 assert keep<=old.keys()
 actual={k:v for k,v in old.items() if k in keep}
 removed=sorted(set(old)-keep)
 removed_pe=[k for k in removed if old[k].startswith(b'MZ')]
-assert removed_pe==['AckCheck.dll','AckCheck.exe','WindowsProbe.exe']
+assert removed_pe==['AckCheck.dll','AckCheck.exe']
 # Exact corresponding source remains separately available; not part of the executable package.
 source=old['XRAY-TUN-SOURCE.zip']
 (out/'XRAY-TUN-SOURCE.zip').write_bytes(source)

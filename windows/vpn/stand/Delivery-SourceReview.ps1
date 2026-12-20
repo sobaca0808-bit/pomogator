@@ -8,11 +8,15 @@ try {
  if($LASTEXITCODE -ne 0 -or $changes.Count){throw "Unexpected production changes: $changes"}
  Write-Host "PRODUCTION_SOURCE_IDENTICAL $source"
  # A reference in production code prevents excluding the helper; docs, tests and standalone observer excluded.
- $matches=@(git grep -n -i -E 'AckCheck|WindowsProbe' -- windows/vpn/app windows/vpn/core)
+ $matches=@(git grep -n -i -E 'AckCheck' -- windows/vpn/app windows/vpn/core)
  $rc=$LASTEXITCODE
  if($rc -eq 0){$matches|Write-Host;throw 'Runtime references an external diagnostic helper'}
  if($rc -ne 1){throw "git grep failure $rc"}
- Write-Host 'NO_RUNTIME_REFERENCES_TO_AckCheck_OR_WindowsProbe'
+ Write-Host 'NO_RUNTIME_REFERENCES_TO_AckCheck'
+ $probe=@(git grep -n -i 'WindowsProbe' -- windows/vpn/app windows/vpn/core)
+ if($LASTEXITCODE -ne 0 -or !($probe -match 'LocalData.cs:.*Path.Combine')){throw 'WindowsProbe production dependency not verified'}
+ $probe|Write-Host
+ Write-Host 'WINDOWSPROBE_RETAINED production independent proxy check'
  $version=(dotnet --version).Trim();Write-Host "SDK $version"
  if($version -ne '8.0.428'){throw 'Wrong SDK for reproducibility control'}
  $PSNativeCommandUseErrorActionPreference=$true
