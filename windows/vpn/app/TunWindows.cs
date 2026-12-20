@@ -21,7 +21,8 @@ internal sealed record TunBaseline(int Uplink, string UplinkId, string[] Address
         Addresses.Contains(source.ToString());
 }
 internal sealed record TunRecovery(Guid Id, string Peer, TunBaseline Before, string[]? InstalledRoutes = null,
-    string InstalledDns = TunConfig.Resolver);
+    string InstalledDns = TunConfig.Resolver, string? PnpInstanceId = null, bool DeviceLaunchAttempted = false,
+    string? CleanupFailure = null);
 
 internal static class TunWindows
 {
@@ -200,75 +201,150 @@ internal static class TunWindows
                 && prefix.Contains(entry.Address)));
     }
 
+    // The device ID is learned only while the matching session interface is visible,
+    // before reporting ready. Never discover a deletion target from a later enumeration.
+    internal static bool IsWintunInstance(string? id) => id != null && id.Length is > 12 and < 200 &&
+        System.Text.RegularExpressions.Regex.IsMatch(id, @"^(SWD|ROOT)\\WINTUN\\[0-9A-Za-z{}._&-]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    internal static bool SameInstance(string? saved, string? observed) =>
+        IsWintunInstance(saved) && IsWintunInstance(observed) &&
+        string.Equals(saved, observed, StringComparison.OrdinalIgnoreCase);
+
+    private enum PnpState { Unknown, Absent, Present, Phantom }
+
+    private const uint NoSuchDevNode = 0x0d;
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Locate_DevNodeW(out uint node, string instanceId, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Get_Device_IDW(uint node, StringBuilder buffer, uint bufferLen, uint flags);
+
+    private static PnpState DeviceState(string? id)
+    {
+        if (!IsWintunInstance(id)) return PnpState.Unknown;
+        uint result = CM_Locate_DevNodeW(out var node, id!, 0);
+        if (result == 0) return Exact(node) ? PnpState.Present : PnpState.Unknown;
+        if (result != NoSuchDevNode) return PnpState.Unknown;
+        result = CM_Locate_DevNodeW(out node, id!, 1); // include non-present devnodes
+        if (result == NoSuchDevNode) return PnpState.Absent;
+        return result == 0 && Exact(node) ? PnpState.Phantom : PnpState.Unknown;
+
+        bool Exact(uint devnode)
+        {
+            var buffer = new StringBuilder(256);
+            return CM_Get_Device_IDW(devnode, buffer, (uint)buffer.Capacity, 0) == 0 &&
+                SameInstance(id, buffer.ToString());
+        }
+    }
+
+    private static (bool Exists, string? Alias, string? Pnp) Registration(Guid id)
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(ConnectionKey(id));
+        return (key != null, key?.GetValue("Name") as string, key?.GetValue("PnpInstanceID") as string);
+    }
+
+    // The PnP driver's network class key is a second way to validate the original
+    // NetCfgInstanceId if the Connection key has disappeared. Never use it to pick an ID.
+    private static Guid? DriverGuid(string pnp)
+    {
+        if (!IsWintunInstance(pnp)) return Guid.Empty;
+        using var device = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + pnp);
+        var driver = device?.GetValue("Driver") as string;
+        if (driver == null) return null;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(driver,
+            @"^\{4d36e972-e325-11ce-bfc1-08002be10318\}\\[0-9]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return Guid.Empty;
+        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driver);
+        var value = key?.GetValue("NetCfgInstanceId") as string;
+        return value == null ? null : Guid.TryParse(value, out var guid) ? guid : Guid.Empty;
+    }
+
+    internal static bool OwnershipMatches(Guid expectedGuid, string expectedAlias, string? saved,
+        bool connectionExists, string? alias, string? observed, Guid? driverGuid)
+    {
+        if (!IsWintunInstance(saved) || driverGuid.HasValue && driverGuid != expectedGuid) return false;
+        if (connectionExists) return string.Equals(alias, expectedAlias, StringComparison.Ordinal) &&
+            SameInstance(saved, observed);
+        return driverGuid == expectedGuid;
+    }
+
+    private static bool CurrentOwnership(TunRecovery record)
+    {
+        if (!IsWintunInstance(record.PnpInstanceId)) return false;
+        var reg = Registration(record.Id);
+        return OwnershipMatches(TunConfig.AdapterId(record.Id), TunConfig.Adapter(record.Id),
+            record.PnpInstanceId, reg.Exists, reg.Alias, reg.Pnp, DriverGuid(record.PnpInstanceId!));
+    }
+
+    private static bool InterfaceConflict(Guid id)
+    {
+        var guid = TunConfig.AdapterId(id);
+        var name = TunConfig.Adapter(id);
+        var matching = NetworkInterface.GetAllNetworkInterfaces().Where(a =>
+            string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase) ||
+            Guid.TryParse(a.Id, out var actual) && actual == guid).ToArray();
+        return matching.Length > 1 || matching.Any(a => a.Name != name ||
+            !Guid.TryParse(a.Id, out var actual) || actual != guid);
+    }
+
+    internal static string? CapturePnpInstance(TunRecovery record)
+    {
+        try
+        {
+            if (Find(record.Id) == null || InterfaceConflict(record.Id)) return null;
+            var reg = Registration(record.Id);
+            if (!reg.Exists || !IsWintunInstance(reg.Pnp) || DeviceState(reg.Pnp) != PnpState.Present) return null;
+            return OwnershipMatches(TunConfig.AdapterId(record.Id), TunConfig.Adapter(record.Id),
+                reg.Pnp, reg.Exists, reg.Alias, reg.Pnp, DriverGuid(reg.Pnp!)) ? reg.Pnp : null;
+        }
+        catch (Exception) { return null; } // no identity proof, no permission to delete
+    }
+
     internal static bool Clean(TunRecovery record)
     {
-        if (Find(record.Id) != null) return false;
-        using var registry = Registry.LocalMachine.OpenSubKey(ConnectionKey(record.Id));
-        return registry == null;
+        if (Find(record.Id) != null || InterfaceConflict(record.Id) || Registration(record.Id).Exists) return false;
+        // A launched session without a saved device ID is UNKNOWN, even when IP Helper sees nothing.
+        if (record.PnpInstanceId == null) return !record.DeviceLaunchAttempted;
+        return DeviceState(record.PnpInstanceId) == PnpState.Absent;
     }
 
     internal static async Task<bool> Recover(TunRecovery record, Action<string>? diagnostic = null)
     {
-        string? failure = null;
-        if (await RecoverOnce(record, reason => failure = reason)) return true;
-        if (failure == "device-visible-to-pnp-only")
+        try
         {
-            // IP Helper and Plug and Play can observe different removal phases.
-            // Re-read the identity and ownership checks, never force a visible device.
-            if (await WaitClean(record, TimeSpan.FromSeconds(3))) return true;
-            return await RecoverOnce(record, diagnostic);
+            if (Clean(record)) { diagnostic?.Invoke("already-clean"); return true; }
+            if (!IsWintunInstance(record.PnpInstanceId)) return Refuse("session-pnp-id-unknown");
+            if (InterfaceConflict(record.Id) || !CurrentOwnership(record)) return Refuse("session-pnp-ownership-mismatch");
+            var pnp = record.PnpInstanceId!;
+            var state = DeviceState(pnp);
+            if (state is PnpState.Unknown or PnpState.Absent)
+                return Refuse("pnp-state-unconfirmed");
+            var adapter = Find(record.Id);
+            if (adapter != null)
+            {
+                if (state != PnpState.Present) return Refuse("pnp-network-state-mismatch");
+                var props = adapter.GetIPProperties();
+                if (props.UnicastAddresses.Any(a => !a.Address.IsIPv6LinkLocal && a.Address.ToString() != TunConfig.Address &&
+                        !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal)) ||
+                    props.DnsAddresses.Any(a => a.ToString() != record.InstalledDns)) return Refuse("unrecognized-address-or-dns");
+                var routes = await ReadRoutes(Index(adapter));
+                if (routes == null) return Refuse("could-not-read-routes");
+                var planned = (record.InstalledRoutes ?? TunConfig.Routes(IPAddress.Parse(record.Peer))).ToHashSet();
+                if (routes.Any(route => !OwnRoute(route, planned))) return Refuse("unrecognized-route");
+            }
+            // Revalidate after asynchronous checks. Present-to-PnP-only and phantom are
+            // both eligible only with the exact saved ID and the current original GUID binding.
+            if (Clean(record)) { diagnostic?.Invoke("already-clean"); return true; }
+            if (InterfaceConflict(record.Id) || !CurrentOwnership(record) ||
+                DeviceState(pnp) != state || (Find(record.Id) != null) != (adapter != null))
+                return Refuse("session-pnp-state-changed");
+            // No wildcard, /deviceid, /subtree, driver removal, or enumeration-based fallback.
+            var result = await Run(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), "/remove-device", pnp);
+            if (result?.Exit != 0) return Refuse("device-remove-failed");
+            if (!await WaitClean(record, TimeSpan.FromSeconds(5))) return Refuse("device-still-present");
+            diagnostic?.Invoke("removed-exact-session-instance");
+            return true;
         }
-        if (failure != null) diagnostic?.Invoke(failure);
-        return false;
-    }
-
-    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint CM_Locate_DevNodeW(out uint node, string instanceId, uint flags);
-
-    private static async Task<bool> RecoverOnce(TunRecovery record, Action<string>? diagnostic)
-    {
-        if (Clean(record)) return true;
-        string? alias;
-        string? pnp;
-        using (var registry = Registry.LocalMachine.OpenSubKey(ConnectionKey(record.Id)))
-        {
-            alias = registry?.GetValue("Name") as string;
-            pnp = registry?.GetValue("PnpInstanceID") as string;
-        }
-        if (pnp == null || !(pnp.StartsWith("SWD\\WINTUN\\", StringComparison.OrdinalIgnoreCase) ||
-            pnp.StartsWith("ROOT\\WINTUN\\", StringComparison.OrdinalIgnoreCase)) ||
-            !string.Equals(alias, TunConfig.Adapter(record.Id), StringComparison.Ordinal))
-            return Refuse("unrecognized-device-instance");
-
-        var adapter = Find(record.Id);
-        if (adapter == null)
-        {
-            // After a hard crash a non-present Wintun can remain registered while IP Helper has no interface.
-            // Verify it is non-present via PnP before removing the exact owned devnode.
-            const uint NoSuchDevNode = 0x0d;
-            var status = CM_Locate_DevNodeW(out _, pnp, 0);
-            if (status == 0) return Refuse("device-visible-to-pnp-only");
-            if (status != NoSuchDevNode) return Refuse("pnp-query-failed");
-            if (Clean(record)) return true;
-            // Require a registered phantom with exactly this instance ID.
-            if (CM_Locate_DevNodeW(out _,pnp,1) != 0 ||
-                CM_Locate_DevNodeW(out _,pnp,0) != NoSuchDevNode || Find(record.Id)!=null)
-                return Clean(record) || Refuse("device-visible-to-pnp-only");
-        }
-        else
-        {
-            var props = adapter.GetIPProperties();
-            if (props.UnicastAddresses.Any(a => !a.Address.IsIPv6LinkLocal && a.Address.ToString() != TunConfig.Address &&
-                    !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal)) ||
-                props.DnsAddresses.Any(a => a.ToString() != record.InstalledDns)) return Refuse("unrecognized-address-or-dns");
-            var routes = await ReadRoutes(Index(adapter));
-            if (routes == null) return Refuse("could-not-read-routes");
-            var planned = (record.InstalledRoutes ?? TunConfig.Routes(IPAddress.Parse(record.Peer))).ToHashSet();
-            if (routes.Any(route => !OwnRoute(route, planned))) return Refuse("unrecognized-route");
-        }
-        var result = await Run(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), "/remove-device", pnp);
-        if (result?.Exit != 0) return Refuse("device-remove-failed");
-        return await WaitClean(record, TimeSpan.FromSeconds(5)) || Refuse("device-still-present");
+        catch (Exception) { return Refuse("pnp-cleanup-unconfirmed"); }
 
         bool Refuse(string reason)
         {

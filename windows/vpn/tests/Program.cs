@@ -824,6 +824,23 @@ Test("TUN detects overlay and UBoost, while PPPoE is a valid uplink", () => {
     Assert(!TunWindows.MatchesBaseline(before with { PublicRoute = 9 }, before with { PublicRoute = 42 }));
     Assert(!TunWindows.MatchesBaseline(before, before with { InternetRoute = 42 }));
 });
+Test("Session PnP identity is exact and current GUID binding is required", () => {
+    var guid=Guid.NewGuid();
+    const string own=@"SWD\WINTUN\{01234567-89ab-cdef-0123-456789abcdef}";
+    const string other=@"SWD\WINTUN\{01234567-89ab-cdef-0123-456789abcdee}";
+    Assert(TunWindows.SameInstance(own, own.ToLowerInvariant()));
+    Assert(!TunWindows.SameInstance(own, other));
+    Assert(!TunWindows.IsWintunInstance(@"SWD\WINTUN\*"));
+    Assert(!TunWindows.IsWintunInstance(@"SWD\WINTUN\..\X"));
+    Assert(!TunWindows.IsWintunInstance(@"USB\WINTUN\X"));
+    Assert(TunWindows.OwnershipMatches(guid,"own",own,true,"own",own,guid));
+    Assert(TunWindows.OwnershipMatches(guid,"own",own,false,null,null,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,false,null,null,null));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"own",other,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"alien",own,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"own",own,Guid.NewGuid()));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",null,true,"own",own,guid));
+});
 Test("Crash recovery rejects a foreign route gateway, metric or destination", () => {
     var planned = new HashSet<string> { "198.51.100.53/32" };
     Assert(TunWindows.OwnRoute("198.51.100.53/32|0.0.0.0|0", planned));

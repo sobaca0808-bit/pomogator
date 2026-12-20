@@ -1,7 +1,7 @@
-name: 0.4.8 · B rollback only (normal and premature Xray exit)
+name: 0.4.8 · B exact session PnP recovery
 on:
   push:
-    branches: [test/048-direct-vless-b-rollback]
+    branches: [test/048-direct-vless-b-pnp-recovery]
 permissions:
   contents: read
   actions: read
@@ -120,7 +120,7 @@ jobs:
             $bytes=[IO.File]::ReadAllBytes("$pwd/candidate-build/$assembly")
             $u=[Text.Encoding]::Unicode.GetString($bytes)
             $a=[Text.Encoding]::UTF8.GetString($bytes)
-            foreach($marker in @('PMT_AB_FIXTURE','PMT_AB_ROLLBACK_MODE','PMT_AB_ROLLBACK_GATE','STAND_CONTROLLED_XRAY_EXIT_AFTER_WINTUN','TunAbFixture','RollbackGate')){
+            foreach($marker in @('PMT_AB_FIXTURE','PMT_AB_ROLLBACK_MODE','PMT_AB_ROLLBACK_GATE','PMT_AB_FOREIGN_PNP','STAND_CONTROLLED_XRAY_EXIT_AFTER_WINTUN','TunAbFixture','RollbackGate')){
               if($u.Contains($marker) -or $a.Contains($marker)){throw "Fixture code in field assembly: $assembly"}
             }
             Write-Host "FIELD_ASSEMBLY $assembly $((Get-FileHash "candidate-build/$assembly").Hash)"

@@ -37,6 +37,20 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     internal TunControlEndpoint? Control { get; private set; }
     internal TunReference? Reference { get; private set; }
     internal TunRecovery Record { get; } = record;
+    private bool recoveryArmed;
+
+    private static bool SamePlan(TunRecovery expected, TunRecovery saved) => expected.Id == saved.Id &&
+        expected.Peer == saved.Peer && expected.InstalledDns == saved.InstalledDns &&
+        TunWindows.MatchesBaseline(expected.Before, saved.Before) && TunWindows.MatchesBaseline(saved.Before, expected.Before) &&
+        (expected.InstalledRoutes ?? []).SequenceEqual(saved.InstalledRoutes ?? []);
+
+    internal TunRecovery SavedRecovery()
+    {
+        var saved=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
+        if(saved==null && !recoveryArmed) return Record;
+        if(saved==null || !SamePlan(Record,saved)) throw new VpnError("Запись восстановления TUN не совпадает с текущим сеансом.");
+        return saved;
+    }
     internal bool Running => helper is { HasExited: false };
 
     private static string PipeName(Guid id) => "PomogatorTun-" + id.ToString("N");
@@ -50,6 +64,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         if (TunWindows.OtherVpn()) throw new VpnError("Найден другой VPN или UBoost. Выберите локальный прокси либо завершите другой VPN самостоятельно.");
         if (File.Exists(LocalData.TunRecovery) || !TunWindows.Vacant(Record)) throw new VpnError("Имя или идентификатор интерфейса TUN уже занят.");
         LocalData.Save(LocalData.TunRecovery, Record);
+        recoveryArmed=true;
         bool direct = true;
 #if TUN_AB_UI
         if (TunAbFixture.Active) direct = TunAbFixture.Direct;
@@ -59,10 +74,11 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 
     internal async Task RestoreAsync(CancellationToken token)
     {
-        if (!TunWindows.Clean(Record))
+        var saved=SavedRecovery();
+        if (!TunWindows.Clean(saved))
         {
-            await Exchange(new TunRequest(Record.Peer, null, true, Record.Before), token);
-            if (!TunWindows.Clean(Record)) throw new VpnError("Windows не подтвердила удаление интерфейса TUN.");
+            await Exchange(new TunRequest(saved.Peer, null, true, saved.Before), token);
+            if (!TunWindows.Clean(SavedRecovery())) throw new VpnError("Windows не подтвердила удаление интерфейса TUN.");
         }
         File.Delete(LocalData.TunRecovery);
     }
@@ -159,7 +175,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         pipe = null;
         if (helper is { } current)
         {
-            try { current.WaitForExit(12000); }
+            try { if(!current.WaitForExit(25000)) throw new VpnError("Помощник TUN не завершился; запись восстановления сохранена."); }
             finally { current.Dispose(); helper = null; }
         }
     }
@@ -178,6 +194,8 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         bool exampleUsed=false;
         string? exampleExpired=null;
         bool launchingTun = false;
+        bool launchedByWorker = false;
+        int tunPid = 0;
         var diagnostic = new TunEngineDiagnostic();
         try
         {
@@ -264,18 +282,28 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 #if TUN_AB_UI
             if (TunAbFixture.Active) config = TunAbFixture.Adapt(config);
 #endif
+            // Arm the protected record before the owned process can create Wintun.
+            record = record with { DeviceLaunchAttempted = true };
+            LocalData.Save(LocalData.TunRecovery, record);
+            launchedByWorker = true;
             diagnostic.HelperStage("tun-core-start");
             var start = Xray.StartAsync(image, config, port,
                 alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: request.Lab ? 50 : 24,
-                diagnosticStream: diagnostic.ReadStream, startupStage: diagnostic.ProcessStage, startupExit: diagnostic.Exited,
+                diagnosticStream: diagnostic.ReadStream, startupStage: (stage,pid)=>{ Volatile.Write(ref tunPid,pid); diagnostic.ProcessStage(stage,pid); }, startupExit: diagnostic.Exited,
                 tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true, filterLab: request.Lab);
-            if (await Task.WhenAny(start, runtime) == runtime) alive.Cancel();
+            while (!start.IsCompleted)
+            {
+                RememberInstance();
+                if (await Task.WhenAny(start, runtime, Task.Delay(150)) == runtime) { alive.Cancel(); break; }
+            }
             engine = await start;
+            RememberInstance();
             diagnostic.HelperStage("tun-readiness");
             // Xray starts tagged listeners in unspecified order. Its startup marker appears only
             // after the TUN handler has applied its filters and the other features have started.
             var wait = TunReadiness.Wait(() =>
             {
+                RememberInstance();
                 var state = TunWindows.Observe(record);
                 return observation = state.Ready && !diagnostic.Started ?
                     state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
@@ -288,6 +316,9 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 if (engine.ExitCode is { } code) { engine.DrainExitedDiagnostics(); diagnostic.Exited(code); }
                 throw new VpnError(failure);
             }
+            RememberInstance();
+            if (record.PnpInstanceId == null)
+                throw new VpnError("Точный PnP ID Wintun не сохранён. Безопасное восстановление не подтверждено.");
 #if TUN_AB_UI
             // Runner-only startup checkpoint. No fault hook in the field assembly.
             if (TunAbFixture.Active && TunAbFixture.RollbackMode is "normal" or "fault")
@@ -462,18 +493,68 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         finally
         {
             capture?.Dispose();
-            if (engine != null)
+            bool engineStopped=false;
+            try
             {
-                try { if (console != null) engine.RequestGracefulStop(console.Signal); }
-                finally { engine.Dispose(); }
+                if (engine != null)
+                {
+                    try { if (console != null) engine.RequestGracefulStop(console.Signal); }
+                    finally { engine.Dispose(); }
+                    engineStopped=true;
+                }
+                else if (launchedByWorker && Volatile.Read(ref tunPid)>0)
+                {
+                    try { using var child=Process.GetProcessById(Volatile.Read(ref tunPid)); engineStopped=child.HasExited; }
+                    catch (ArgumentException) { engineStopped=true; }
+                }
             }
-            referenceEngine?.Dispose();
-            console?.Dispose();
-            if (record != null && !boot.IsCancellationRequested)
+            catch { engineStopped=false; }
+            finally
             {
-                // The normal path leaves no adapter. An abnormal exit is handled by the next explicit recovery.
-                await TunWindows.WaitClean(record, TimeSpan.FromSeconds(2));
+                try { referenceEngine?.Dispose(); } catch { }
+                try { console?.Dispose(); } catch { }
             }
+            if (record != null && launchedByWorker)
+            {
+                // Do not rely on an expired boot token: rollback is bounded and independent.
+                // Only the verified, persisted session device may be removed, after its core exits.
+                string? reason=null;
+                bool clean=false;
+                try
+                {
+                    var persisted=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
+                    if (persisted==null || !SamePlan(record,persisted) || !persisted.DeviceLaunchAttempted ||
+                        !string.Equals(persisted.PnpInstanceId,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase))
+                        reason="session-recovery-record-mismatch";
+                    else if (!engineStopped) reason="owned-core-exit-unconfirmed";
+                    else
+                    {
+                        clean=await TunWindows.WaitClean(persisted, TimeSpan.FromSeconds(2));
+                        if (!clean) clean=await TunWindows.Recover(persisted, code=>reason=code);
+                    }
+                }
+                catch { reason="pnp-cleanup-unconfirmed"; }
+                var saved=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
+                if (saved!=null && SamePlan(record,saved) &&
+                    saved.DeviceLaunchAttempted && string.Equals(saved.PnpInstanceId,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase))
+                    LocalData.Save(LocalData.TunRecovery,saved with { CleanupFailure = clean ? null : reason??"pnp-cleanup-unconfirmed" });
+            }
+        }
+
+        void RememberInstance()
+        {
+            if (record==null || record.PnpInstanceId!=null || !launchedByWorker) return;
+            var instance=TunWindows.CapturePnpInstance(record);
+            if(instance==null) return;
+            try
+            {
+                var saved=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
+                if(saved==null || !SamePlan(record,saved) || !saved.DeviceLaunchAttempted || saved.PnpInstanceId!=null) return;
+                var updated=saved with { PnpInstanceId=instance };
+                LocalData.Save(LocalData.TunRecovery,updated);
+                record=updated; // only use the ID after the protected record was committed
+            }
+            catch { /* fail closed; readiness refuses if the identity could not be saved */ }
         }
     }
 

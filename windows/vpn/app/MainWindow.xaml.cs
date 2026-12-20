@@ -729,6 +729,7 @@ public partial class MainWindow : Window
             if(Connection.Active)await StopFromUi();
         }
         finally {
+            recovery=abRecord??recovery;
             bool? adapter=null,baseline=null;
             try { if(recovery!=null)adapter=TunWindows.Clean(recovery); } catch{}
             try { baseline=TunWindows.MatchesBaseline(before,TunWindows.Capture(IPAddress.Parse(profile.Host))); } catch{}
@@ -738,6 +739,26 @@ public partial class MainWindow : Window
             AddLog($"AB_AUTO_BASELINE_MATCH {baseline?.ToString()??"UNKNOWN"}");
             AddLog($"AB_AUTO_RECOVERY_RECORD_ABSENT {recoveryAbsent}");
             AddLog($"AB_RESTORE {clean} phase={Connection.Phase}");
+            bool captured=TunWindows.IsWintunInstance(recovery?.PnpInstanceId) && recovery?.DeviceLaunchAttempted==true;
+            AddLog($"AB_SESSION_PNP_SAVED {captured}");
+            if(recovery?.CleanupFailure!=null)AddLog("AB_CLEANUP_FAILURE "+recovery.CleanupFailure);
+            bool repeat=false,foreignRejected=false,missingRejected=false;
+            if(clean && captured && recovery!=null)
+            {
+                string? code=null;
+                repeat=await TunWindows.Recover(recovery,c=>code=c) && code=="already-clean" && TunWindows.Clean(recovery);
+                code=null;
+                var foreign=Environment.GetEnvironmentVariable("PMT_AB_FOREIGN_PNP");
+                if(TunWindows.IsWintunInstance(foreign) && !TunWindows.SameInstance(recovery.PnpInstanceId,foreign))
+                    foreignRejected=!await TunWindows.Recover(recovery with { PnpInstanceId=foreign },c=>code=c) &&
+                        code=="session-pnp-ownership-mismatch";
+                code=null;
+                missingRejected=!await TunWindows.Recover(recovery with { PnpInstanceId=null },c=>code=c) &&
+                    code=="session-pnp-id-unknown";
+            }
+            AddLog($"AB_REPEAT_CLEAN_NOOP {repeat}");
+            AddLog($"AB_FOREIGN_ID_REJECTED {foreignRejected}");
+            AddLog($"AB_MISSING_ID_REJECTED {missingRejected}");
             bool ordinary=false;
             try {
                 using var http=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false});
@@ -748,7 +769,7 @@ public partial class MainWindow : Window
             File.WriteAllLines(report,journal,Encoding.UTF8);
             if(!clean||!ordinary)AddLog("AB_CLEANUP_OR_HTTPS_NOT_CONFIRMED");
             File.WriteAllLines(report,journal,Encoding.UTF8);
-            passed &= clean && ordinary;
+            passed &= clean && ordinary && captured && repeat && foreignRejected && missingRejected;
         }
         if(!topology)return false;
         return passed;
@@ -816,9 +837,13 @@ public partial class MainWindow : Window
         try
         {
             active.Dispose();
-            if (!TunWindows.Clean(record))
+            record=active.SavedRecovery(); // includes the exact PnP ID committed by the helper
+#if TUN_AB_UI
+            if (TunAbFixture.Active) abRecord=record;
+#endif
+            if (record.CleanupFailure != null || !TunWindows.Clean(record))
             {
-                tunStatus = "TUN: интерфейс остался. Запись восстановления сохранена.";
+                tunStatus = "TUN: полное удаление устройства не подтверждено. Запись восстановления сохранена.";
                 AddLog(tunStatus);
                 return false;
             }
