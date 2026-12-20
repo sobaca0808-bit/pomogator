@@ -66,12 +66,13 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
     internal string StartupReport
     {
         get { lock(startupLock) return
-            $"B_STARTUP helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
+            $"B_STARTUP tcp_stack={ (GVisor ? "gvisor" : "UNKNOWN") } helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
             $"stdout_lines={stdout} stdout_eof={stdoutEof} stderr_lines={stderr} stderr_eof={stderrEof} "+
             $"first_error={firstError??"UNKNOWN"} source={firstSource??"UNKNOWN"} "+
             $"marker={genericFailure??"none"} helper_error={helperFailure??"none"}"; }
     }
-    private int started;
+    private int started, gvisor;
+    internal bool GVisor => Volatile.Read(ref gvisor) != 0;
     internal bool Started => Volatile.Read(ref started) != 0;
     private static readonly string[] Labels = [
         "маршрут контрольной пробы выбрал VLESS", "маршрут контрольной пробы отклонён",
@@ -105,6 +106,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
 
     internal void Read(string line)
     {
+        if (line == "PMT_TCP_STACK gvisor") { Interlocked.Exchange(ref gvisor, 1); return; }
         if (line.StartsWith("PMT_FLOW ", StringComparison.Ordinal))
         {
             var f=line.Split(' ');

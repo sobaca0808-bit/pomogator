@@ -169,9 +169,11 @@ try {
         $body -match 'AB_CONTROLLED_FAULT expected=True confirmed=True' -and $body -match 'helper=stand-fault-confirmed' -and
             $body -match 'STAND_CONTROLLED_XRAY_EXIT_AFTER_WINTUN' -and $body -notmatch 'AB_UI Connected'
     }else{
-        $body -match 'AB_UI Connected proof=True' -and $body -match 'AB_CONTROLLED_FAULT expected=False confirmed=False'
+        $body -match 'AB_UI Connected proof=True' -and $body -match 'AB_INDEPENDENT_HTTPS True' -and $body -match 'AB_CONTROLLED_FAULT expected=False confirmed=False'
     }
-    $pass=$gateProved -and $scenarioProved -and $appRestore -and $ordinary -and $saved -and $repeat -and $foreignRejected -and $missingRejected -and $foreignPreserved -and $r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0 -and $p.ExitCode -eq 0
+    $stackProved=$body -match "tcp_stack=gvisor"
+    Write-PmtNote "GVisor_TCP_SELECTED=$stackProved"
+    $pass=$stackProved -and $gateProved -and $scenarioProved -and $appRestore -and $ordinary -and $saved -and $repeat -and $foreignRejected -and $missingRejected -and $foreignPreserved -and $r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0 -and $p.ExitCode -eq 0
     Write-PmtNote "SCENARIO_PROVED=$scenarioProved INDEPENDENT_RESTORE=$($r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0) ACCEPTED=$pass"
     Get-ChildItem $out -Filter '*.txt' | Where-Object {$_.Name -in @('B.txt','AB-summary.txt','NETWORK-ROLLBACK.txt')} | ForEach-Object {Write-Host "== $($_.Name) ==";Get-Content -LiteralPath $_.FullName}
     if(!$pass){throw 'Rollback or required proof not confirmed; no package'}

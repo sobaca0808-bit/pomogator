@@ -305,8 +305,8 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             {
                 RememberInstance();
                 var state = TunWindows.Observe(record);
-                return observation = state.Ready && !diagnostic.Started ?
-                    state with { ErrorCode = "TUN_ENGINE_NOT_READY" } : state;
+                return observation = state.Ready && (!diagnostic.Started || !diagnostic.GVisor) ?
+                    state with { ErrorCode = diagnostic.GVisor ? "TUN_ENGINE_NOT_READY" : "TUN_GVISOR_NOT_CONFIRMED" } : state;
             }, () => engine.Running,
                 TimeSpan.FromSeconds(request.Lab ? 45 : 10), TimeSpan.FromMilliseconds(300), alive.Token);
             if (await Task.WhenAny(wait, runtime) == runtime) alive.Cancel();

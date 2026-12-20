@@ -79,6 +79,45 @@ internal static class TunAbFixture
         return config.ToJsonString();
     }
 
+    // Independent Windows application, separate process. The fixture CA is
+    // scoped to curl's command line; the Windows trust store is untouched.
+    internal static async Task<bool> Independent(int index, Action<string> note)
+    {
+        if(!Active||index<=0)return false;
+        string folder=Path.Combine(Path.GetTempPath(),"pmt-curl-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try {
+            using var ca=new X509Certificate2(Convert.FromBase64String(Environment.GetEnvironmentVariable(RootVariable)!));
+            string root=Path.Combine(folder,"ca.pem"), body=Path.Combine(folder,"body.txt");
+            await File.WriteAllTextAsync(root,ca.ExportCertificatePem());
+            for(int i=1;i<=3;i++)
+            {
+                var psi=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"curl.exe")) {
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+                };
+                foreach(var a in new[]{"--noproxy","*","--cacert",root,"--ssl-revoke-best-effort",
+                    "--resolve","example.com:443:"+Target,"--max-time","9","--silent","--show-error",
+                    "--output",body,"--write-out","%{http_code}|%{local_ip}|%{remote_ip}|%{size_download}","https://example.com/"})
+                    psi.ArgumentList.Add(a);
+                using var process=System.Diagnostics.Process.Start(psi)!;
+                var stdout=process.StandardOutput.ReadToEndAsync();
+                var stderr=process.StandardError.ReadToEndAsync();
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                try{await process.WaitForExitAsync(limit.Token);}catch{if(!process.HasExited)process.Kill();throw;}
+                var fields=(await stdout).Trim().Split('|');
+                await stderr; // no raw network data in evidence
+                bool path=fields.Length==4 && IPAddress.TryParse(fields[1],out var local) &&
+                    TunWindows.Index(local)==index && fields[2]==Target;
+                bool success=process.ExitCode==0 && path && fields[0]=="200" &&
+                    fields[3]=="1265" && File.Exists(body) && (await File.ReadAllBytesAsync(body)).SequenceEqual(Enumerable.Repeat((byte)'X',1265));
+                note($"AB_CURL {i}/3 EXIT={process.ExitCode} WINTUN={path} HTTP_BODY_1265={success}");
+                if(!success)return false;
+                await Task.Delay(250);
+            }
+            return true;
+        }finally{Directory.Delete(folder,true);}
+    }
+
     internal static async Task<int> Run(MainWindow window,string directory)
     {
         Directory.CreateDirectory(directory);

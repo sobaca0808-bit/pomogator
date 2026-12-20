@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.8 · прямой VLESS (кандидат B)";
+        Title = "ПОМОГАТОР VPN 0.4.9 · прямой VLESS · gVisor TCP";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -726,6 +726,14 @@ public partial class MainWindow : Window
         AddLog($"AB_CONTROLLED_FAULT expected={controlledFault} confirmed={faultConfirmed}");
         AddLog($"AB_UI {state} proof={proof} status={Status.Text}");
         try {
+            if(!controlledFault && passed)
+            {
+                bool independent=false;
+                try { independent=await TunAbFixture.Independent(tunObservation?.Index??0,AddLog); }
+                catch(Exception e) { AddLog("AB_INDEPENDENT_ERROR "+e.GetType().Name); }
+                AddLog($"AB_INDEPENDENT_HTTPS {independent}");
+                passed &= independent;
+            }
             if(Connection.Active)await StopFromUi();
         }
         finally {
@@ -1320,7 +1328,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.8", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.9", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();
