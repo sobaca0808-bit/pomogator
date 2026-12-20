@@ -1,0 +1,54 @@
+name: TAP-Windows6 single HTTPS transport proof
+on:
+  push:
+    branches: [test/049-tap-proof]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tap-proof:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      CGO_ENABLED: '0'
+      GOOS: windows
+      GOARCH: amd64
+      GOAMD64: v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50544692818
+          name: PomogatorVpn-0.4.8-example-control-win-x64
+          path: working-base
+      - name: Verify the original pinned Xray code and compile only stand test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          python windows/vpn/stand/Build-SystemTCP.py --extract-base
+          $hash=(Get-FileHash base-kit/XRAY-TUN-SOURCE.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($hash -ne '18431e5d76fbbea9a1b37f22e487001d9b26692335d289f891535f2fe6c29942'){throw 'Wrong source'}
+          Expand-Archive base-kit/XRAY-TUN-SOURCE.zip -DestinationPath native-build
+          Copy-Item windows/vpn/native/tap-proof/tap_stand_windows_test.go native-build/xray-tun/proxy/tun/
+          Set-Location native-build/xray-tun
+          gofmt -w proxy/tun/tap_stand_windows_test.go
+          go test -mod=readonly -c -o ../../tap-control.test.exe ./proxy/tun
+      - name: One TAP device, one verified HTTPS through the existing Xray TCP implementation, exact cleanup
+        shell: pwsh
+        run: '& windows/vpn/native/tap-proof/Tap-Stand.ps1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tap-stand-evidence
+          path: |
+            TAP-REPORT.txt
+            TAP-GO.txt
+          if-no-files-found: warn
