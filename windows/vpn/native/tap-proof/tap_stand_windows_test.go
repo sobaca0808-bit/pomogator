@@ -84,11 +84,29 @@ func TestPmtTapStandaloneHTTPS(t *testing.T){
  path,e:=windows.UTF16PtrFromString(`\\.\Global\`+guid+`.tap`);if e!=nil{t.Fatal(e)}
  h,e:=windows.CreateFile(path,windows.GENERIC_READ|windows.GENERIC_WRITE,0,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OVERLAPPED,0);if e!=nil{t.Fatal(e)}
  tap:=&tapControl{h:h,idx:idx,name:os.Getenv("PMT_TAP_NAME")};defer tap.Close()
- if e=tap.Start();e!=nil{t.Fatal(e)}
- luid,e:=winipcfg.LUIDFromIndex(uint32(idx));if e!=nil{t.Fatal(e)}
- if e=luid.SetIPAddressesForFamily(windows.AF_INET,[]netip.Prefix{netip.MustParsePrefix("198.18.240.1/30")});e!=nil{t.Fatal(e)}
- if e=luid.SetRoutesForFamily(windows.AF_INET,[]*winipcfg.RouteData{{Destination:netip.MustParsePrefix("198.51.100.10/32"),NextHop:netip.MustParseAddr("198.18.240.2"),Metric:1}});e!=nil{t.Fatal(e)}
- deadline:=time.Now().Add(10*time.Second);for {e=exec.Command("powershell.exe","-NoProfile","-NonInteractive","-Command",fmt.Sprintf("if (@(Get-NetIPAddress -InterfaceIndex %d -IPAddress 198.18.240.1 -ErrorAction SilentlyContinue | Where-Object AddressState -eq Preferred).Count -ne 1) {exit 1}",idx)).Run();if e==nil{break};if time.Now().After(deadline){t.Fatalf("TAP address not ready: %v",e)};time.Sleep(200*time.Millisecond)}
+ if e=tap.Start();e!=nil{t.Fatalf("TAP media/config: %v",e)};t.Log("TAP_MEDIA_CONFIG_OK")
+ g,e:=windows.GUIDFromString(guid);if e!=nil{t.Fatalf("GUID parse: %v",e)}
+ luid,e:=winipcfg.LUIDFromGUID(&g);if e!=nil{t.Fatalf("GUID to LUID: %v",e)}
+ deadline:=time.Now().Add(15*time.Second)
+ for {
+  row,e:=luid.Interface()
+  if e==nil&&row.Alias()==tap.name {idx=int(row.InterfaceIndex);tap.idx=idx;break}
+  if time.Now().After(deadline){t.Fatalf("interface not ready: %v",e)};time.Sleep(200*time.Millisecond)
+ }
+ t.Logf("TAP_INTERFACE_READY index=%d",idx)
+ for {
+  ipif,err:=luid.IPInterface(windows.AF_INET)
+  if err==nil{ipif.DadTransmits=0;ipif.NLMTU=1400;err=ipif.Set()}
+  if err==nil{e=luid.SetIPAddressesForFamily(windows.AF_INET,[]netip.Prefix{netip.MustParsePrefix("198.18.240.1/30")})}else{e=err}
+  if e==nil{break};if time.Now().After(deadline){t.Fatalf("SetIPAddresses: %v",e)};time.Sleep(200*time.Millisecond)
+ }
+ t.Log("TAP_ADDRESS_SET")
+ deadline=time.Now().Add(10*time.Second)
+ for {e=exec.Command("powershell.exe","-NoProfile","-NonInteractive","-Command",fmt.Sprintf("if (@(Get-NetIPAddress -InterfaceIndex %d -IPAddress 198.18.240.1 -ErrorAction SilentlyContinue | Where-Object AddressState -eq Preferred).Count -ne 1) {exit 1}",idx)).Run();if e==nil{break};if time.Now().After(deadline){t.Fatalf("TAP address not ready: %v",e)};time.Sleep(200*time.Millisecond)}
+ t.Log("TAP_ADDRESS_PREFERRED")
+ deadline=time.Now().Add(10*time.Second)
+ for {e=luid.SetRoutesForFamily(windows.AF_INET,[]*winipcfg.RouteData{{Destination:netip.MustParsePrefix("198.51.100.10/32"),NextHop:netip.MustParseAddr("198.18.240.2"),Metric:1}});if e==nil{break};if time.Now().After(deadline){t.Fatalf("SetRoutes: %v",e)};time.Sleep(200*time.Millisecond)}
+ t.Log("TAP_ROUTE_SET")
  target:=netip.MustParseAddr("198.51.100.10");sa:=windows.RawSockaddrInet4{Family:windows.AF_INET,Addr:target.As4()};var best uint32
  proc:=windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetBestInterfaceEx");r,_,_:=proc.Call(uintptr(unsafe.Pointer(&sa)),uintptr(unsafe.Pointer(&best)));if r!=0||best!=uint32(idx){t.Fatalf("Route not TAP: result=%d best=%d owned=%d",r,best,idx)}
  t.Logf("TAP_ROUTE_CONFIRMED index=%d",idx)
