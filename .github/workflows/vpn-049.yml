@@ -44,10 +44,16 @@ jobs:
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
           Set-Location native-build/xray-tun
-          go test -mod=readonly ./proxy/tun -run '^TestPmtGVisorTCP$' -v -timeout 90s
+          Copy-Item go.mod go.mod.before
+          go test -mod=mod ./proxy/tun -run '^TestPmtGVisorTCP$' -v -timeout 90s
+          python ../../windows/vpn/native/gvisor-tcp/Check-Go-Pins.py
+          Remove-Item go.mod.before
           New-Item ../../engine-output -ItemType Directory -Force | Out-Null
           go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X github.com/xtls/xray-core/core.build=PMT049-gvisor -s -w -buildid=" -o ../../engine-output/xray-tun.exe ./main
           & ../../engine-output/xray-tun.exe version
+          $gvisor=go list -m -f '{{.Dir}}' gvisor.dev/gvisor
+          Copy-Item (Join-Path $gvisor 'LICENSE') ../../engine-output/GVISOR-LICENSE.txt
+          if(Test-Path (Join-Path $gvisor 'NOTICE')){Copy-Item (Join-Path $gvisor 'NOTICE') ../../engine-output/GVISOR-NOTICE.txt}
           Set-Location ../..
           python -c "import shutil; shutil.make_archive('engine-output/XRAY-TUN-SOURCE','zip','native-build','xray-tun')"
           Get-FileHash engine-output/* -Algorithm SHA256

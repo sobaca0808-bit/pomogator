@@ -62,6 +62,9 @@ for n in ('PomogatorVpn.dll','Core.dll'):
         assert marker.encode() not in v and marker.encode('utf-16le') not in v, 'Fixture in production '+n
     actual[n]=v
     print('FRESH_BUILD',n,sha(v))
+actual['GVISOR-LICENSE.txt']=pathlib.Path('engine-download/GVISOR-LICENSE.txt').read_bytes()
+if pathlib.Path('engine-download/GVISOR-NOTICE.txt').exists():
+    actual['GVISOR-NOTICE.txt']=pathlib.Path('engine-download/GVISOR-NOTICE.txt').read_bytes()
 actual['xray-tun.exe']=pathlib.Path('engine-download/xray-tun.exe').read_bytes()
 assert actual['xray-tun.exe'].startswith(b'MZ') and actual['xray-tun.exe']!=old['xray-tun.exe']
 actual['PomogatorVpn.deps.json']=actual['PomogatorVpn.deps.json'].replace(b'PomogatorVpn/0.4.8',b'PomogatorVpn/0.4.9')
