@@ -53,11 +53,11 @@ scan() {
     label=$1
     target=$2
     echo "CLAMAV_SCAN_BEGIN $label"
-    docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=2g --cap-drop ALL --security-opt no-new-privileges --entrypoint clamscan "${db[@]}" --mount type=bind,source="$PWD/scan-input",target=/scan,readonly "$digest" --recursive --infected --max-filesize=500M --max-scansize=1024M --max-files=100000 --max-recursion=30 --alert-exceeds-max=yes "$target" | tee "audit-results/clamav-$label.txt"
+    docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=2g --cap-drop ALL --security-opt no-new-privileges --entrypoint clamscan "${db[@]}" --mount type=bind,source="$PWD/scan-input",target=/scan,readonly "$digest" --recursive --infected --max-scantime=300000 --max-filesize=500M --max-scansize=1024M --max-files=100000 --max-recursion=30 --alert-exceeds-max=yes "$target" | tee "audit-results/clamav-$label.txt"
     local status=${PIPESTATUS[0]}
     echo "CLAMAV_SCAN_EXIT $label $status"
     if [ "$status" -gt 1 ]; then echo "SCAN_ERROR_OR_INCOMPLETE $label"; fi
 }
 scan archive /scan/STAGING-ONLY-PomogatorVpn-0.4.8-B-win-x64.zip
-scan extracted /scan/extracted
+echo 'Extracted-file scan already completed in run 50642598760; repeat raw ZIP only with bounded longer time; no detection rules disabled.'
 echo "No sample uploaded to scanner service. Results are not a guarantee of safety."
