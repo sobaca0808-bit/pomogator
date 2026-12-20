@@ -27,18 +27,23 @@ if(!$mp.RealTimeProtectionEnabled -or !$mp.AntivirusEnabled){throw 'Protection n
 $driverBefore=@(Get-WindowsDriver -Online | Select-Object -ExpandProperty Driver)
 $guid=$null; $ownedId=$null; $ctl=$null; $created=$false; $stageInf=$null; $testOK=$false; $fail=$null
 try {
-    $msi=Join-Path $work 'OpenVPN-2.7.10-I001-amd64.msi'
-    Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile $msi
+    $msi=Join-Path $work 'OpenVPN-2.6.22-I001-amd64.msi'
+    Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.6.22-I001-amd64.msi' -OutFile $msi
     Signed $msi 'OpenVPN'
     $extract=Join-Path $work 'extracted';New-Item $extract -ItemType Directory | Out-Null
     # Administrative extraction only. No installation of OpenVPN service, UI or filters.
-    $p=Start-Process msiexec.exe -ArgumentList @('/a',('"'+$msi+'"'),'/qn',('TARGETDIR="'+$extract+'"')) -Wait -PassThru
+    $p=Start-Process msiexec.exe -ArgumentList @('/a',('"'+$msi+'"'),'/qn','ADDLOCAL=ALL',('TARGETDIR="'+$extract+'"')) -Wait -PassThru
     if($p.ExitCode -ne 0){throw "MSI extraction failed: $($p.ExitCode)"}
     $ctls=@(Get-ChildItem $extract -Filter tapctl.exe -Recurse -File)
     if($ctls.Count -ne 1){throw "No unique tapctl.exe ($($ctls.Count))"};$ctl=$ctls[0].FullName;Signed $ctl 'OpenVPN'
-    $infs=@(Get-ChildItem $extract -Filter '*.inf' -Recurse -File | Where-Object {(Get-Content $_.FullName -Raw) -match '(?i)root\\tap0901'})
-    if($infs.Count -ne 1){throw "No unique TAP driver INF ($($infs.Count))"}
+    $allInf=@(Get-ChildItem $extract -Filter '*.inf' -Recurse -File -Force)
+    foreach($f in $allInf){Log "INF_INVENTORY $($f.Name) parent=$($f.Directory.Name) SHA256=$((Get-FileHash $f.FullName -Algorithm SHA256).Hash)"}
+    $infs=@($allInf | Where-Object {(Get-Content $_.FullName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
+    if($infs.Count -ne 1){throw "No unique signed TAP model INF ($($infs.Count)) out of $($allInf.Count)"}
     $inf=$infs[0].FullName
+    $infText=Get-Content $inf -Raw
+    $hwId=if($infText -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*root\\tap0901\s*(?:;.*)?$'){'root\tap0901'}else{'tap0901'}
+    Log "TAP_MODEL_ID $hwId"
     $cat=@(Get-ChildItem (Split-Path $inf) -Filter '*.cat' -File);if($cat.Count -ne 1){throw 'No unique CAT'};Signed $cat[0].FullName 'Microsoft Windows Hardware Compatibility Publisher'
     $sys=@(Get-ChildItem (Split-Path $inf) -Filter '*.sys' -File);if($sys.Count -ne 1){throw 'No unique SYS'};Log "DRIVER_SHA256 $((Get-FileHash $sys[0].FullName -Algorithm SHA256).Hash)"
     # The catalog is verified by normal PnP installation, never bypass signing.
@@ -47,7 +52,7 @@ try {
     & pnputil.exe /add-driver $inf | Out-Host
     if($LASTEXITCODE -ne 0){throw "PnP staging failed: $LASTEXITCODE"}
     $name='PmtTap-'+[guid]::NewGuid().ToString('N').Substring(0,12)
-    $out=(& $ctl create --hwid 'root\tap0901' --name $name | Out-String).Trim()
+    $out=(& $ctl create --hwid $hwId --name $name | Out-String).Trim()
     if($LASTEXITCODE -ne 0){throw "tapctl create: $LASTEXITCODE"}
     $created=$true
     $ids=@([regex]::Matches($out,'\{[0-9a-fA-F-]{36}\}') | ForEach-Object Value | Select-Object -Unique);if($ids.Count -ne 1){throw 'Creation did not return unique GUID'};$guid=$ids[0]
@@ -56,7 +61,7 @@ try {
     $idx=$a[0].ifIndex
     $w=@(Get-CimInstance Win32_NetworkAdapter | Where-Object {($_.GUID -as [guid]) -eq ($guid -as [guid])});if($w.Count -ne 1){throw 'Missing PnP identity'}
     $hw=@((Get-PnpDeviceProperty -InstanceId $w[0].PNPDeviceID -KeyName DEVPKEY_Device_HardwareIds).Data)
-    if($hw -notcontains 'root\tap0901' -or $before.pnp -contains $w[0].PNPDeviceID){throw 'Device ownership not verified'}
+    if($hw -notcontains $hwId -or $before.pnp -contains $w[0].PNPDeviceID){throw 'Device ownership not verified'}
     $ownedId=$w[0].PNPDeviceID
     Log "TAP_OWNERSHIP_CONFIRMED GUID=$guid IF=$idx PNP=$ownedId DRIVER=$($a[0].DriverVersion)"
     # Only the test route, and no existing route to the test prefix.
