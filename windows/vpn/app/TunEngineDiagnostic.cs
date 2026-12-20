@@ -154,7 +154,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             line.Contains("unable to set metric and MTU", StringComparison.OrdinalIgnoreCase) ? "назначение метрики и MTU" :
             line.Contains("unable to create", StringComparison.OrdinalIgnoreCase) &&
                 line.Contains("Wintun", StringComparison.OrdinalIgnoreCase) ? "создание адаптера Wintun" : null;
-        if (known != null) Interlocked.CompareExchange(ref detail, known, null);
+        if (known != null) Volatile.Write(ref detail, known);
 
         if (Has("Hit route rule: [pmt-control-vless]")) Interlocked.Increment(ref counters[0]);
         if (Has("Hit route rule: [pmt-control-block]")) Interlocked.Increment(ref counters[1]);
@@ -183,9 +183,9 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             var stage = Volatile.Read(ref detail);
             return (exitCode, stage) switch
             {
-                (int code, not null) => $"Xray TUN завершился с кодом {code}. Первая распознанная ошибка ядра: {stage}.",
+                (int code, not null) => $"Xray TUN завершился с кодом {code}. Последняя распознанная ошибка ядра: {stage}.",
                 (int code, null) => $"Xray TUN завершился с кодом {code}. Причина завершения ядром не подтверждена.",
-                (null, not null) => $"Первая распознанная ошибка Xray TUN: {stage}.",
+                (null, not null) => $"Последняя распознанная ошибка Xray TUN: {stage}.",
                 _ => null
             };
         }
