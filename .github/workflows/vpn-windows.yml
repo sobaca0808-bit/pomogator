@@ -1,50 +1,12 @@
-name: Audit exact blocked B artifact (static only)
+name: Audit staged standard ZIP only (no distribution)
 on:
   push:
-    branches: [audit/048-b-rollback-artifact-security]
+    branches: [audit/048-b-flat-zip-static]
 permissions:
   contents: read
   actions: read
 jobs:
-  windows-signatures-defender:
-    runs-on: windows-latest
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Record observation start before downloading the sample
-        shell: pwsh
-        run: |
-          New-Item audit-results -ItemType Directory -Force | Out-Null
-          [DateTime]::UtcNow.ToString('o') | Set-Content audit-start.txt
-          try { Get-MpComputerStatus -ErrorAction Stop | Select-Object AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | ConvertTo-Json | Set-Content audit-results/defender-status-before-download.json } catch { $_.Exception.Message | Set-Content audit-results/defender-status-before-download.txt }
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50626442038
-          name: PomogatorVpn-0.4.8-B-rollback-win-x64
-          path: candidate
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49759924178
-          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
-          path: base-kit
-      - name: Static provenance, Authenticode and Microsoft Defender only
-        if: always()
-        shell: pwsh
-        run: |
-          & windows/vpn/stand/Audit-B-Artifact.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: blocked-b-windows-static-report
-          path: audit-results/
-          if-no-files-found: warn
-  clamav-static:
+  flat-zip-static:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -57,12 +19,18 @@ jobs:
           run-id: 50626442038
           name: PomogatorVpn-0.4.8-B-rollback-win-x64
           path: candidate
-      - name: Exact archive and extracted files scan (no execution or upload to external scanner)
+      - name: Prepare offline review sample, preserve all executables and corresponding source
         shell: bash
-        run: bash windows/vpn/stand/Audit-B-ClamAV.sh
+        run: |
+          set -o pipefail
+          mkdir -p audit-results
+          python3 windows/vpn/stand/Flatten-Delivery-Review.py | tee audit-results/FLAT-STRUCTURE.txt
+      - name: Scan staged ZIP and all contents using current ClamAV signatures (not a release)
+        shell: bash
+        run: bash windows/vpn/stand/Audit-Flat-ClamAV.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: blocked-b-clamav-report
+          name: flat-zip-static-report-only
           path: audit-results/
           if-no-files-found: warn
