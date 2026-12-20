@@ -34,9 +34,9 @@ try {
     Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile $msi
     Signed $msi 'OpenVPN'
     if((Get-FileHash $msi -Algorithm SHA256).Hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3'){throw 'Official MSI hash differs from previously verified file'}
-    # Standard signed MSI installation: only TAP driver features; no VPN service or DCO.
+    # Standard MSI: TAP and its installed tapctl dependency; no service, GUI or DCO. OpenVPN core is not run.
     $installAttempted=$true
-    $p=Start-Process msiexec.exe -ArgumentList @('/i',('"'+$msi+'"'),'/qn','/norestart','ADDLOCAL=Drivers,Drivers.TAPWindows6',('INSTALLDIR="'+(Join-Path $env:ProgramFiles 'OpenVPN')+'"'),('/L*v "'+(Join-Path $root 'TAP-MSI-INSTALL.log')+'"')) -Wait -PassThru
+    $p=Start-Process msiexec.exe -ArgumentList @('/i',('"'+$msi+'"'),'/qn','/norestart','ADDLOCAL=OpenVPN,Drivers,Drivers.TAPWindows6',('INSTALLDIR="'+(Join-Path $env:ProgramFiles 'OpenVPN')+'"'),('/L*v "'+(Join-Path $root 'TAP-MSI-INSTALL.log')+'"')) -Wait -PassThru
     Log "MSI_INSTALL_EXIT=$($p.ExitCode)"
     if($p.ExitCode -ne 0){throw "MSI install did not complete without reboot: $($p.ExitCode)"}
     $installed=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -match '^OpenVPN')
