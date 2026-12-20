@@ -41,6 +41,9 @@ jobs:
           Set-Location native-build/xray-tun
           gofmt -w proxy/tun/tap_stand_windows_test.go
           go test -mod=readonly -c -o ../../tap-control.test.exe ./proxy/tun
+      - name: Require actual Defender protection on disposable hosted stand
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
       - name: One TAP device, one verified HTTPS through the existing Xray TCP implementation, exact cleanup
         shell: pwsh
         run: '& windows/vpn/native/tap-proof/Tap-Stand.ps1'
@@ -51,4 +54,6 @@ jobs:
           path: |
             TAP-REPORT.txt
             TAP-GO.txt
+            delivery-report/defender-status.json
+            delivery-report/defender-preferences.json
           if-no-files-found: warn
