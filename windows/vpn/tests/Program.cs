@@ -181,6 +181,26 @@ Test("Foreign proxy during refresh is preserved", () => {
     Throws(() => ProxyControl.TryApply(target, change, () => target.State = foreign, _ => {}));
     Assert(ProxyControl.Restore(target, change) == RestoreResult.ChangedElsewhere && target.Read() == foreign);
 });
+Test("Startup diagnostic preserves the first classified error, source, phase and EOF; omits raw secrets", () => {
+    var diagnostic = new TunEngineDiagnostic();
+    diagnostic.HelperStage("tun-readiness");
+    diagnostic.ProcessStage("local-listener-ready", 123);
+    diagnostic.ReadStream("stdout","warning token=secret-test");
+    diagnostic.ReadStream("stderr","panic: runtime error: invalid memory address or nil pointer dereference secret-test");
+    diagnostic.ReadStream("stderr","access is denied secret-test");
+    diagnostic.ReadStream("stdout",null);
+    diagnostic.ReadStream("stderr",null);
+    diagnostic.Exited(-1);
+    var report=diagnostic.StartupReport;
+    Assert(report.Contains("first_error=Go runtime: nil pointer dereference source=stderr") &&
+        report.Contains("helper=tun-readiness process=local-listener-ready xray_pid=123 exit=-1") &&
+        report.Contains("stdout_lines=1 stdout_eof=True stderr_lines=2 stderr_eof=True") &&
+        !report.Contains("secret-test") && !report.Contains("first_error=access denied"));
+    var unknown=new TunEngineDiagnostic();
+    unknown.ReadStream("stderr","fatal error: secret-test");
+    Assert(unknown.StartupReport.Contains("first_error=UNKNOWN") && !unknown.StartupReport.Contains("secret-test"));
+});
+
 Test("Stage markers do not expose arbitrary Xray output", () => {
     var diagnostic = new TunEngineDiagnostic();
     diagnostic.Read("PMT_STAGE filters DENIED");

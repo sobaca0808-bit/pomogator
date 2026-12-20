@@ -70,7 +70,8 @@ public sealed class Xray : IDisposable
 
     public static async Task<Xray> StartAsync(string executable, string config, int port, CancellationToken token,
         Func<Process, IDisposable?>? protect = null, Func<int, int, bool>? ownsPort = null, Action? started = null, bool inheritConsole = false, int startupSeconds = 6,
-        Action<string>? diagnosticLine = null, Action<int>? startupExit = null, TunEgress? tunEgress = null, bool stageTcp = false, bool filterLab = false)
+        Action<string>? diagnosticLine = null, Action<int>? startupExit = null, TunEgress? tunEgress = null, bool stageTcp = false, bool filterLab = false,
+        Action<string, string?>? diagnosticStream = null, Action<string, int>? startupStage = null)
     {
         var info = new ProcessStartInfo(executable) {
             UseShellExecute = false, CreateNoWindow = !inheritConsole, RedirectStandardInput = true,
@@ -95,22 +96,25 @@ public sealed class Xray : IDisposable
         }
 
         var result = new Xray(process, port, ownsPort);
+        startupStage?.Invoke("process-started", process.Id);
         try
         {
             result.lifetime = protect?.Invoke(process);
             started?.Invoke();
-            if (diagnosticLine != null)
+            if (diagnosticLine != null || diagnosticStream != null)
             {
-                process.OutputDataReceived += (_, e) => { if (e.Data is { } line) diagnosticLine(line); };
-                process.ErrorDataReceived += (_, e) => { if (e.Data is { } line) diagnosticLine(line); };
+                process.OutputDataReceived += (_, e) => { diagnosticStream?.Invoke("stdout", e.Data); if (e.Data is { } line) diagnosticLine?.Invoke(line); };
+                process.ErrorDataReceived += (_, e) => { diagnosticStream?.Invoke("stderr", e.Data); if (e.Data is { } line) diagnosticLine?.Invoke(line); };
             }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(token);
             startup.CancelAfter(TimeSpan.FromSeconds(startupSeconds));
+            startupStage?.Invoke("config-write", process.Id);
             await process.StandardInput.WriteAsync(config.AsMemory(), startup.Token);
             await process.StandardInput.FlushAsync(startup.Token);
             process.StandardInput.Close();
+            startupStage?.Invoke("wait-local-listener", process.Id);
 
             while (true)
             {
@@ -119,12 +123,13 @@ public sealed class Xray : IDisposable
                     RecordExit();
                     throw new VpnError("Ядро отклонило профиль или завершило запуск. Проверьте параметры TLS, REALITY и транспорта.", Check.Xray);
                 }
-                if (await result.IsProxyReadyAsync(port, startup.Token)) return result;
+                if (await result.IsProxyReadyAsync(port, startup.Token)) { startupStage?.Invoke("local-listener-ready", process.Id); return result; }
                 await Task.Delay(100, startup.Token);
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
+            if (diagnosticStream != null && !result.Running) RecordExit();
             result.Dispose();
             throw new VpnError($"За {startupSeconds} секунд ядро не открыло локальный порт.", Check.Proxy);
         }
@@ -143,7 +148,7 @@ public sealed class Xray : IDisposable
         void RecordExit()
         {
             // A timed wait alone can drop the final redirected diagnostic on fast exits.
-            if (diagnosticLine != null && process.WaitForExit(500)) process.WaitForExit();
+            if ((diagnosticLine != null || diagnosticStream != null) && process.WaitForExit(500)) process.WaitForExit();
             if (startupExit == null || result.ExitCode is not { } code) return;
             startupExit(code);
         }
@@ -218,6 +223,11 @@ public sealed class Xray : IDisposable
         using var socket = new TcpClient();
         try { await socket.ConnectAsync(IPAddress.Loopback, port, token); return true; }
         catch (SocketException) { return false; }
+    }
+
+    public void DrainExitedDiagnostics()
+    {
+        if (!disposed && process.HasExited && process.WaitForExit(500)) process.WaitForExit();
     }
 
     public void RequestGracefulStop(Action signal)

@@ -158,11 +158,10 @@ internal static class TunAbFixture
                 new Dictionary<string,string>{{"sni","vless-fixture.test"}});
             Note("Same local nonloopback VLESS backend, raw TLS, same fixture server, same expected 1265-byte GET body; no real user profile");
             Note("Fixture-only DNS redirects resolver UDP to local server; example.com is pinned to documentation IPv4, no public proxy service");
-            bool a=await window.RunAbUi(profile,false,Path.Combine(directory,"A.txt"));
-            Note("A="+(a?"PASS":"FAIL"));
+            Note("B_ATTEMPT=1; A_NOT_RUN");
             bool b=await window.RunAbUi(profile,true,Path.Combine(directory,"B.txt"));
             Note("B="+(b?"PASS":"FAIL"));
-            Note("Decision="+(b?(a?"CANDIDATE_ONLY_A_ALSO_PASS":"B_PASS_A_FAIL_CHECK_COMPARABILITY"):"NO_PACKAGE"));
+            Note("Decision=NO_PACKAGE");
             timeout.Cancel();
             await Task.WhenAll(web,dnsTask);
             foreach(var error in errors.Take(12))Note("FIXTURE_SERVER "+error);
@@ -170,7 +169,7 @@ internal static class TunAbFixture
         }
         catch(Exception error)
         {
-            Note("BLOCKER "+error.GetType().Name+" · "+error.Message);
+            Note("BLOCKER "+error.GetType().Name+" 0x"+error.HResult.ToString("X8"));
             foreach(var detail in errors.Take(12))Note("FIXTURE_SERVER "+detail);
             return 2;
         }

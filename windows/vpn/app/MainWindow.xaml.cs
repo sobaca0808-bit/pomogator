@@ -561,6 +561,9 @@ public partial class MainWindow : Window
                 tunStage = "запуск Wintun и подтверждение параметров Windows";
                 Detail.Text = "Ожидание интерфейса, IPv4-адреса, маршрутов и DNS Wintun…";
                 tun = new TunSession(recovery);
+#if TUN_AB_UI
+                if(TunAbFixture.Active) abRecord=recovery;
+#endif
                 try { await tun.StartAsync(profile, source.Token, lab); }
                 finally
                 {
@@ -694,11 +697,13 @@ public partial class MainWindow : Window
     }
 
 #if TUN_AB_UI
+    private TunRecovery? abRecord;
     internal async Task<bool> RunAbUi(Profile profile,bool direct,string report)
     {
         if(!TunAbFixture.Active || !IsVisible || Connection.Active || busy || proxy.HasRecovery || File.Exists(LocalData.TunRecovery))
             throw new InvalidOperationException("UI fixture not clean/visible");
         TunAbFixture.Direct=direct;
+        abRecord=null;
         ProfilesList.Clear();
         ProfilesList.Add(profile);
         Servers.SelectedIndex=0;
@@ -710,7 +715,7 @@ public partial class MainWindow : Window
         var state=Connection.Phase;
         var proof=journal.Any(x=>x.Contains("EXAMPLE_WINTUN_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
             journal.Any(x=>x.Contains("EXAMPLE_PEER ") && x.Contains("scope_confirmed=True"));
-        var recovery=tun?.Record;
+        var recovery=abRecord;
         bool topology=journal.Any(x=>x.Contains(direct?"TUN B · напрямую":"TUN A · VLESS через loopback"));
         AddLog("AB_TOPOLOGY "+(topology?"MATCH":"UNKNOWN"));
         bool passed=state==Phase.Connected && proof && topology;
@@ -719,8 +724,14 @@ public partial class MainWindow : Window
             if(Connection.Active)await StopFromUi();
         }
         finally {
-            var clean=(recovery==null||TunWindows.Clean(recovery)) && !File.Exists(LocalData.TunRecovery) &&
-                TunWindows.MatchesBaseline(before,TunWindows.Capture(IPAddress.Parse(profile.Host)));
+            bool? adapter=null,baseline=null;
+            try { if(recovery!=null)adapter=TunWindows.Clean(recovery); } catch{}
+            try { baseline=TunWindows.MatchesBaseline(before,TunWindows.Capture(IPAddress.Parse(profile.Host))); } catch{}
+            bool recoveryAbsent=!File.Exists(LocalData.TunRecovery);
+            var clean=adapter==true && recoveryAbsent && baseline==true;
+            AddLog($"AB_AUTO_WINTUN_REMOVED {adapter?.ToString()??"UNKNOWN"}");
+            AddLog($"AB_AUTO_BASELINE_MATCH {baseline?.ToString()??"UNKNOWN"}");
+            AddLog($"AB_AUTO_RECOVERY_RECORD_ABSENT {recoveryAbsent}");
             AddLog($"AB_RESTORE {clean} phase={Connection.Phase}");
             bool ordinary=false;
             try {
@@ -730,9 +741,11 @@ public partial class MainWindow : Window
             }catch{}
             AddLog($"AB_ORDINARY_HTTPS {ordinary}");
             File.WriteAllLines(report,journal,Encoding.UTF8);
-            if(!clean||!ordinary)throw new InvalidOperationException("UI fixture cleanup or ordinary HTTPS missing");
+            if(!clean||!ordinary)AddLog("AB_CLEANUP_OR_HTTPS_NOT_CONFIRMED");
+            File.WriteAllLines(report,journal,Encoding.UTF8);
+            passed &= clean && ordinary;
         }
-        if(!topology)throw new InvalidOperationException("Topology not reached; preflight/fixture failure, no valid A/B comparison");
+        if(!topology)return false;
         return passed;
     }
 #endif

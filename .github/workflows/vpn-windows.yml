@@ -1,7 +1,7 @@
-name: 0.4.8 · direct VLESS A/B in real WPF window
+name: 0.4.8 · B-only startup and automatic rollback
 on:
   push:
-    branches: [test/048-direct-vless-ab]
+    branches: [test/048-direct-vless-b-startup]
 permissions:
   contents: read
   actions: read
@@ -47,55 +47,85 @@ jobs:
           dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
           Copy-Item base-kit ui-kit -Recurse
           Copy-Item ui-build/PomogatorVpn.dll ui-kit/PomogatorVpn.dll -Force
-      - name: One A and one B in normal application window
+          Copy-Item ui-build/Core.dll ui-kit/Core.dll -Force
+      - name: Single B startup and independent network state verification
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List
           $out=Join-Path $PWD 'ab-results'
           New-Item $out -ItemType Directory
-          $p=Start-Process -FilePath "$pwd/ui-kit/PomogatorVpn.exe" -ArgumentList '--ab-ui',"`"$out`"" -WorkingDirectory "$pwd/ui-kit" -PassThru
-          if(!$p.WaitForExit(360000)){throw 'UI fixture exceeded deadline; no package'}
-          Get-ChildItem $out -Filter '*.txt' | ForEach-Object { Write-Host "== $($_.Name) =="; Get-Content $_.FullName }
-          if($p.ExitCode -ne 0){throw "UI fixture exit $($p.ExitCode); no package"}
-          if(!(Select-String -Quiet -Path "$out/AB-summary.txt" -Pattern '^B=PASS$')){throw 'No proven B'}
-          if(!(Select-String -Quiet -Path "$out/B.txt" -Pattern 'AB_RESTORE True') -or !(Select-String -Quiet -Path "$out/B.txt" -Pattern 'AB_ORDINARY_HTTPS True')){throw 'B cleanup not confirmed'}
-      - name: Build candidate without fixture code and package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          dotnet build windows/vpn/app/PomogatorVpn.csproj -t:Rebuild -c Release -p:TunAbUiFixture=false -o candidate-build
-          $bytes=[IO.File]::ReadAllBytes("$pwd/candidate-build/PomogatorVpn.dll")
-          if([Text.Encoding]::Unicode.GetString($bytes).Contains('PMT_AB_FIXTURE') -or [Text.Encoding]::UTF8.GetString($bytes).Contains('TunAbFixture')){throw 'Fixture code in field assembly'}
-          Copy-Item base-kit package -Recurse
-          Copy-Item candidate-build/PomogatorVpn.dll package/PomogatorVpn.dll -Force
-          foreach($file in Get-ChildItem base-kit -File -Recurse){
-            $rel=[IO.Path]::GetRelativePath((Resolve-Path base-kit).Path,$file.FullName)
-            if($rel -eq 'PomogatorVpn.dll'){continue}
-            if((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "package/$rel").Hash){throw "Unexpected change: $rel"}
+          $protocol=Join-Path $out 'NETWORK-ROLLBACK.txt'
+          function Note($s){$s | Add-Content -Path $protocol -Encoding utf8; Write-Host $s}
+          function Snapshot {
+            # No addresses or adapter identities in the exported report; compare normalized values in memory.
+            $routes=@(Get-NetRoute -PolicyStore ActiveStore | ForEach-Object {
+              "$($_.AddressFamily)|$($_.InterfaceIndex)|$($_.DestinationPrefix)|$($_.NextHop)|$($_.RouteMetric)|$($_.Protocol)"
+            } | Sort-Object)
+            $dns=@(Get-DnsClientServerAddress | ForEach-Object {
+              "$($_.InterfaceIndex)|$($_.AddressFamily)|$($_.ServerAddresses -join ',')"
+            } | Sort-Object)
+            $adapters=@(Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'Wintun|Pomogator' -or $_.Name -match '^PmtVpn-' } | ForEach-Object {
+              "$($_.InterfaceGuid)|$($_.Name)|$($_.Status)"
+            } | Sort-Object)
+            $pnp=@(Get-PnpDevice -Class Net | Where-Object { $_.FriendlyName -match 'Wintun|Pomogator|PmtVpn' } | ForEach-Object {
+              "$($_.InstanceId)|$($_.Status)|$($_.Present)"
+            } | Sort-Object)
+            return @{routes=$routes;dns=$dns;adapters=$adapters;pnp=$pnp}
           }
-          Rename-Item package/build-info.json BASE-4af6016-build-info.json
-          Rename-Item package/SHA256SUMS.txt BASE-4af6016-SHA256SUMS.txt
-          Rename-Item package/TEST-RESULTS.txt BASE-4af6016-TEST-RESULTS.txt
-          Copy-Item windows/vpn/DIRECT-VLESS-AB-RU.txt package/
-          Copy-Item tests-offline.txt,ab-results/*.txt package/
-          @{version='0.4.8'; variant='direct-vless-B'; base='4d617c3481abac37e391ff6c45584729032e95f8'; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; binaries=@(Get-ChildItem package -File -Include *.exe,*.dll -Recurse|ForEach-Object{@{name=$_.Name;sha256=(Get-FileHash $_.FullName).Hash}})} | ConvertTo-Json -Depth 4 | Set-Content package/build-info.json -Encoding utf8
-          $root=(Resolve-Path package).Path
-          Get-ChildItem package -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($root,$_.FullName))" } | Set-Content package/SHA256SUMS.txt -Encoding utf8
-          New-Item delivery -ItemType Directory
-          Compress-Archive -Path package/* -DestinationPath delivery/PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip
-          $hash=(Get-FileHash delivery/PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip).Hash.ToLowerInvariant()
-          "$hash  PomogatorVpn-0.4.8-direct-vless-B-win-x64.zip" | Tee-Object -FilePath delivery/SHA256.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PomogatorVpn-0.4.8-direct-vless-B-win-x64
-          path: delivery/
-          if-no-files-found: error
+          function Diff($name,$before,$after) {
+            $removed=@($before | Where-Object {$_ -cnotin $after})
+            $added=@($after | Where-Object {$_ -cnotin $before})
+            $equal=$removed.Count -eq 0 -and $added.Count -eq 0 -and $before.Count -eq $after.Count
+            Note "$name MATCH=$equal BEFORE=$($before.Count) AFTER=$($after.Count) REMOVED=$($removed.Count) ADDED=$($added.Count)"
+            return $equal
+          }
+          $before=Snapshot
+          if($before.adapters.Count -ne 0 -or $before.pnp.Count -ne 0){throw 'Isolated runner has existing Wintun/Pomogator; B not launched'}
+          $start=Get-Date
+          Note "B launch count 1; before snapshot complete"
+          $p=Start-Process -FilePath "$pwd/ui-kit/PomogatorVpn.exe" -ArgumentList '--ab-ui',"`"$out`"" -WorkingDirectory "$pwd/ui-kit" -PassThru
+          if(!$p.WaitForExit(360000)){throw 'UI fixture exceeded deadline; no second B; network state not confirmed'}
+          Note "UI_EXIT=$($p.ExitCode)"
+          $after=Snapshot
+          $r=Diff ROUTES $before.routes $after.routes
+          $d=Diff DNS $before.dns $after.dns
+          $a=Diff WINTUN_ADAPTERS $before.adapters $after.adapters
+          $n=Diff WINTUN_PNP $before.pnp $after.pnp
+          Note "INDEPENDENT_AUTO_RESTORE=$($r -and $d -and $a -and $n)"
+          $body=if(Test-Path "$out/B.txt"){Get-Content "$out/B.txt" -Raw}else{''}
+          if($body -match 'B_STARTUP [^\r\n]*xray_pid=(\d+)'){
+            $corePid=[int]$Matches[1]
+            if($corePid -gt 0){
+              try {
+                $matching=0
+                $events=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=$start} -ErrorAction SilentlyContinue -ErrorVariable eventError)
+                if($eventError -and $eventError[0].FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound'){throw 'Application event query unavailable'}
+                foreach($ev in $events){
+                  $data=@{}
+                  ([xml]$ev.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name]=$_.'#text' }
+                  $id=$data['ProcessId']
+                  if($id -match '^0x[0-9a-fA-F]+$'){$id=[Convert]::ToInt64($id.Substring(2),16)}
+                  elseif($id -match '^\d+$'){$id=[long]$id}else{continue}
+                  if($id -ne $corePid -or $data['AppName'] -ne 'xray-tun.exe'){continue}
+                  $matching++
+                  $code=$data['ExceptionCode']
+                  if($code -notmatch '^(0x)?[0-9a-fA-F]{8}$'){$code='UNKNOWN'}
+                  $module=$data['ModuleName']
+                  if($module -notin @('ntdll.dll','kernelbase.dll','wintun.dll','xray-tun.exe','unknown')){$module='UNKNOWN'}
+                  Note "APPLICATION_ERROR 1000 pid=$corePid exception=$code module=$module"
+                }
+                Note "APPLICATION_ERROR_MATCHED=$matching (PID and image; not proof of no exception if zero)"
+              } catch {Note "APPLICATION_ERROR_QUERY=UNKNOWN"}
+            }else{Note "APPLICATION_ERROR_QUERY=UNKNOWN no child PID"}
+          }else{Note "APPLICATION_ERROR_QUERY=UNKNOWN no child PID"}
+          Note "Crash dump / native stack: not collected; no audit or WER configuration edits"
+          Get-ChildItem $out -Filter '*.txt' | ForEach-Object { Write-Host "== $($_.Name) =="; Get-Content $_.FullName }
+          if($p.ExitCode -ne 0 -or !$r -or !$d -or !$a -or !$n){throw 'B or automatic rollback not confirmed; no package'}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: direct-vless-ab-protocol
+          name: direct-vless-b-startup-protocol
           path: |
             tests-offline.txt
             ab-results/*.txt
