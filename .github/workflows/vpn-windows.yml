@@ -1,4 +1,4 @@
-name: B runtime-only staged acceptance (protected Windows)
+name: B runtime exact ZIP acceptance continuation (protected Windows)
 on:
   push:
     branches: [audit/048-b-runtime-acceptance]
@@ -6,12 +6,9 @@ permissions:
   contents: read
   actions: read
 jobs:
-  protected-runtime:
+  protected-runtime-continuation:
     runs-on: windows-2022
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      actions: write
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,124 +17,77 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50649987642
-          name: original-per-file-audit
-          path: static-proof
-      - name: Verify completed independent per-file audit of exact original
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $log=Get-Content static-proof/CLAMAV-AUDIT.txt -Raw
-          $ok=@(Get-Content static-proof/CLAMAV-AUDIT.txt | Where-Object { $_ -like '/scan/extracted/*: OK' }).Count
-          if($log -notmatch 'CANDIDATE_SHA256 9528bd2d0a456b00834f6ccfae95557ff669aa12636ed0c7f6763366b76e838c' -or $log -notmatch 'Scanned files: 511' -or $log -notmatch 'Infected files: 0' -or $log -notmatch 'CLAMAV_SCAN_EXIT extracted 0' -or $ok -ne 511){throw 'Previous exact per-file proof incomplete'}
-          Write-Host "ORIGINAL_PER_FILE_CLAMAV_VERIFIED $ok"
+          run-id: 50651196891
+          name: runtime-acceptance-report-only
+          path: previous-acceptance
       - name: Require actual Defender protection without exclusions
+        timeout-minutes: 4
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-Protection.ps1
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50626442038
-          name: PomogatorVpn-0.4.8-B-rollback-win-x64
-          path: candidate
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50650635394
-          name: runtime-acceptance-report-only
-          path: original-windows-proof
-      - name: Reuse completed Defender scan evidence for the same original SHA-256
+      - name: Reuse checked archive identity and verified scan and download evidence
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $logs=@(Get-ChildItem original-windows-proof -Recurse -File -Filter defender-original-full.log)
-          $gates=@(Get-ChildItem original-windows-proof -Recurse -File -Filter defender-original-gate.txt)
-          if($logs.Count -ne 1 -or $gates.Count -ne 1){throw 'Previous original scan evidence absent'}
-          $log=Get-Content $logs[0].FullName -Raw
-          if((Get-Content $gates[0].FullName -Raw).Trim() -ne 'PASS'){throw 'Previous original scan gate absent'}
-          foreach($name in @('original-zip','original-expanded','component-PomogatorVpn.exe','component-PomogatorVpn.dll','component-Core.dll','component-xray.exe','component-xray-tun.exe','component-wintun.dll','component-AckCheck.exe','component-AckCheck.dll','component-WindowsProbe.exe')){if(!$log.Contains("SCAN_VERIFIED $name")){throw "Missing previous verified scan $name"}}
-          $hash=(Get-FileHash candidate/PomogatorVpn-0.4.8-B-rollback-win-x64.zip).Hash.ToLowerInvariant()
-          if($hash -ne '9528bd2d0a456b00834f6ccfae95557ff669aa12636ed0c7f6763366b76e838c'){throw 'Wrong original archive'}
-          python windows/vpn/stand/Inspect-DeliveryZip.py candidate/PomogatorVpn-0.4.8-B-rollback-win-x64.zip candidate-expanded
-          if($LASTEXITCODE -ne 0){throw 'Original verification/extraction failed'}
-          Write-Host 'ORIGINAL_DEFENDER_EVIDENCE_REUSED exact SHA-256; new runtime will be scanned on this protected host'
+          function PriorFile([string]$name) {
+            $matches=@(Get-ChildItem previous-acceptance -Recurse -File -Filter $name)
+            if($matches.Count -ne 1){throw "Missing or ambiguous prior evidence $name"}
+            $matches[0].FullName
+          }
+          $info=Get-Content (PriorFile runtime-package.json) -Raw | ConvertFrom-Json
+          if($info.sha256 -ne '639e808483422fb22ece17e20be24cad94db715ac4d4258bc68375648d759c2b' -or $info.bytes -ne 99011095 -or $info.files -ne 476 -or $info.pe -ne 466){throw 'Prior identity mismatch'}
+          if((Get-Content (PriorFile defender-runtime-gate.txt) -Raw).Trim() -ne 'PASS'){throw 'Prior exact runtime Defender gate failed'}
+          $defender=Get-Content (PriorFile defender-runtime-full.log) -Raw
+          if(!$defender.Contains('SCAN_VERIFIED runtime-zip') -or !$defender.Contains('SCAN_VERIFIED runtime-expanded')){throw 'Prior scan proof missing'}
+          $chrome=Get-Content (PriorFile chrome-runtime-log.txt) -Raw
+          if(!$chrome.Contains('CHROME_RUNTIME_DOWNLOAD PASS') -or !$chrome.Contains($info.sha256)){throw 'Prior Chrome proof missing'}
+          Copy-Item (PriorFile runtime-package.json) delivery-report/runtime-package.json
+          Copy-Item (PriorFile defender-runtime-gate.txt) delivery-report/defender-runtime-gate.txt
+          Write-Host "PRIOR_EXACT_SCAN_AND_CHROME_VERIFIED $($info.sha256)"
+      - name: Download the same published ZIP via protected Chrome (fresh VM, preserve downloaded file)
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: '17376521553'
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install websocket-client==1.8.0
+          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
+          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+          if($LASTEXITCODE -ne 0){throw 'Chrome did not complete without a warning; stop'}
+      - name: Native Explorer extraction and hash check (same artifact)
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Extract
+      - name: Ordinary shell launch with bounded independent read-only diagnostic
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Launch
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.428
-      - name: Exact production source and component rebuild comparison
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-SourceReview.ps1
-      - name: Browser diagnostics for the original blocked download
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python -m pip install websocket-client==1.8.0
-          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
-          python windows/vpn/stand/Delivery-ComponentChrome.py original
-        continue-on-error: true
-      - name: Preserve corresponding source as a separate exact source archive
-        shell: pwsh
-        run: python windows/vpn/stand/Pack-B-Runtime.py --source-only
-      - uses: actions/upload-artifact@v7
-        id: source
-        with:
-          path: runtime-stage/XRAY-TUN-SOURCE.zip
-          archive: false
-          retention-days: 90
-      - name: Build one runtime-only ZIP from explicit dependency manifest
-        shell: pwsh
-        env:
-          SOURCE_ARTIFACT_URL: ${{ steps.source.outputs.artifact-url }}
-        run: python windows/vpn/stand/Pack-B-Runtime.py
-      - name: Verify the new ZIP and expanded contents before download test
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage runtime
-      - name: Stage exact single ZIP for protected Chrome test, not a release
-        uses: actions/upload-artifact@v7
-        id: runtime
-        with:
-          path: runtime-stage/PomogatorVpn-0.4.8-B-runtime-win-x64.zip
-          archive: false
-          retention-days: 30
-      - name: Protected Chrome download of the one staged runtime artifact; fail on warning
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNTIME_ARTIFACT_ID: ${{ steps.runtime.outputs.artifact-id }}
-        run: python windows/vpn/stand/Delivery-ComponentChrome.py runtime
-      - name: Native Explorer extraction and ordinary WPF launch, only after Chrome PASS
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-RuntimeExplorer.ps1
-      - name: One stand-only B normal control on copy of downloaded runtime
+      - name: One B WPF fixture control on copy with same payload, unchanged production source
+        timeout-minutes: 9
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $PSNativeCommandUseErrorActionPreference=$true
           if(!(Get-MpComputerStatus).RealTimeProtectionEnabled){throw 'Protection not active'}
+          $changes=@(git diff --name-only 1f11513743ea5a3dc3054ac33029c0ac6b880f20 HEAD -- windows/vpn/app windows/vpn/core windows/vpn/native windows/vpn/scripts windows/vpn/probe)
+          if($changes.Count){throw 'Production source changed'}
+          Write-Host 'PRODUCTION_SOURCE_IDENTICAL'
           dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath delivery-report/tests-offline.txt
           dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
           Copy-Item explorer-vpn ui-kit -Recurse
           Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
+          Write-Host 'STAND_FIXTURE_ONLY two managed DLLs replaced IN COPY; delivered ZIP not altered'
           & windows/vpn/stand/B-Rollback.ps1 -Scenario normal
           if(!(Get-MpComputerStatus).RealTimeProtectionEnabled){throw 'Protection not active after B control'}
-      - name: Remove only the unaccepted staged executable artifact on failure
-        if: failure() && steps.runtime.outputs.artifact-id != ''
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAGED_ID: ${{ steps.runtime.outputs.artifact-id }}
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          $meta=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGED_ID" | ConvertFrom-Json
-          if([string]$meta.workflow_run.id -ne $env:GITHUB_RUN_ID -or $meta.name -ne 'PomogatorVpn-0.4.8-B-runtime-win-x64.zip'){throw 'Staged ID ownership not confirmed; no deletion'}
-          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:STAGED_ID"
-          Write-Host "UNACCEPTED_STAGED_ARTIFACT_REMOVED $env:STAGED_ID"
+          Write-Host 'EXACT_RUNTIME_ACCEPTANCE PASS with distinct WPF fixture control'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: runtime-acceptance-report-only
+          name: runtime-continuation-report-only
           path: |
             delivery-report/
             ab-results/NETWORK-ROLLBACK.txt
