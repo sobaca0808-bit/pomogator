@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.9 · прямой VLESS · gVisor TCP";
+        Title = "ПОМОГАТОР VPN 0.4.10 · TAP / Wintun · VLESS";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -262,7 +262,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(Connect, ActionLabel.Text);
         Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null;
         RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
-        Servers.IsEnabled = Modes.IsEnabled = editable;
+        Servers.IsEnabled = Modes.IsEnabled = UseWintun.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
@@ -291,8 +291,8 @@ public partial class MainWindow : Window
             ? "  |  " + Uptime(DateTimeOffset.Now - active) : "");
         CoreCheck.Text = CheckText("Xray", Check.Xray);
         ProxyCheck.Text = CheckText("Локальный прокси", Check.Proxy);
-        TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток Wintun подтверждены; исходные проверки см. в журнале." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
-            ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через Wintun", Check.Https)
+        TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток TUN подтверждены; исходные проверки см. в журнале." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
+            ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через TUN", Check.Https)
             : CheckText("HTTPS через VLESS", Check.Https);
         SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
         TunCheck.Text = tunStatus;
@@ -450,7 +450,7 @@ public partial class MainWindow : Window
         confirmTun = !TunAbFixture.Active; // Only the isolated UI runner, never the field build.
 #endif
         if (confirmTun && !lab && tunMode && MessageBox.Show(this,
-            "Запустить TUN с правами администратора? Wintun создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
+            "Запустить TUN с правами администратора? Выбранный драйвер создаст временный интерфейс, маршруты IPv4 и DNS на этом интерфейсе. " +
             "IPv6 будет блокироваться до завершения. Для TUN весь публичный трафик идёт через выбранный VLESS. " +
             "Прямые правила полного профиля применяются в режимах прокси. Во время сеанса могут быть недоступны DNS-запросы через ICS.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -500,7 +500,7 @@ public partial class MainWindow : Window
             if (tunMode)
             {
                 tunStage = "проверка IPv4 сервера и HTTPS через VLESS до TUN";
-                Detail.Text = "Проверка HTTPS через VLESS до запуска Wintun…";
+                Detail.Text = "Проверка HTTPS через VLESS до запуска TUN…";
                 using (var direct = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false }))
                 {
                     var ordinary = await InternetHealth.ProbeAsync(direct, source.Token);
@@ -524,7 +524,7 @@ public partial class MainWindow : Window
                 }
                 catch (NoVerifiedPeer error) { throw new VpnError(error.Message, error.FailedCheck); }
                 core = verified.Core;
-                recovery = verified.Recovery;
+                recovery = verified.Recovery with { UseTap=UseWintun.IsChecked!=true };
                 peer = verified.Address;
                 baselineProbe = verified.Baseline;
                 tunBaselinePassed = verified.Baseline.Success;
@@ -558,24 +558,24 @@ public partial class MainWindow : Window
             TunProbe? example = null;
             if (recovery != null)
             {
-                tunStage = "запуск Wintun и подтверждение параметров Windows";
-                Detail.Text = "Ожидание интерфейса, IPv4-адреса, маршрутов и DNS Wintun…";
+                tunStage = "запуск TUN и подтверждение параметров Windows";
+                Detail.Text = "Ожидание интерфейса, IPv4-адреса, маршрутов и DNS TUN…";
                 tun = new TunSession(recovery);
 #if TUN_AB_UI
                 if(TunAbFixture.Active) abRecord=recovery;
 #endif
-                try { await tun.StartAsync(profile, source.Token, lab); }
+                try { await tun.StartAsync(profile, source.Token, lab); recovery=tun.Record; }
                 finally
                 {
                     tunEngineNote = tun.EngineNote;
                     if (tunEngineNote != null) AddLog(tunEngineNote);
-                    tunObservation = tun.Observation ?? new TunObservation(TunConfig.AdapterId(recovery.Id), TunConfig.Adapter(recovery.Id),
+                    tunObservation = tun.Observation ?? new TunObservation(TunWindows.ExpectedGuid(recovery), TunConfig.Adapter(recovery.Id),
                         Uplink: recovery.Before.Uplink, ExpectedDns: recovery.InstalledDns, ErrorCode: "TUN_NO_SNAPSHOT");
                 }
                 tunStatus = "TUN: параметры виртуального интерфейса подтверждены.";
                 AddLog(tunStatus);
                 tunStage = "проверка DNS и HTTPS";
-                Detail.Text = "Сравниваем HTTPS через Wintun и локальный вход того же Xray…";
+                Detail.Text = "Сравниваем HTTPS через TUN и локальный вход того же Xray…";
                 tunChecks = await TunConnectivity.Run(tun, source.Token, core, baselineProbe);
                 Connection.Record(Check.Https, tunChecks.Https.Success ? CheckResult.Passed : CheckResult.Failed);
                 foreach (var line in tunChecks.Lines()) AddLog(line);
@@ -605,8 +605,8 @@ public partial class MainWindow : Window
                 }
                 if (!TunWindows.Same(recovery.Before, TunWindows.Capture(peer!)))
                     throw new VpnError("Состояние исходного интерфейса изменилось во время проверки TUN.");
-                tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на Wintun; прежние проверки см. в журнале." :
-                    "TUN: интерфейс, маршруты, системный DNS и HTTPS через Wintun подтверждены. IPv6 блокируется.";
+                tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на TUN; прежние проверки см. в журнале." :
+                    "TUN: интерфейс, маршруты, системный DNS и HTTPS через TUN подтверждены. IPv6 блокируется.";
                 peerHost = profile.Host;
                 nextPeerCheck = Environment.TickCount64 + 120000;
                 result = TimeSpan.FromMilliseconds(example?.Milliseconds ?? tunChecks.Https.Milliseconds);
@@ -708,12 +708,13 @@ public partial class MainWindow : Window
         ProfilesList.Add(profile);
         Servers.SelectedIndex=0;
         TunMode.IsChecked=true;
+        UseWintun.IsChecked=Environment.GetEnvironmentVariable("PMT_AB_WINTUN_FALLBACK")=="1";
         journal.Clear();
         AddLog("AB UI "+(direct?"B":"A")+" · окно открыто; режим TUN; старт штатного ConnectAsync");
         var before=TunWindows.Capture(IPAddress.Parse(profile.Host));
         await ConnectAsync(Connect);
         var state=Connection.Phase;
-        var proof=journal.Any(x=>x.Contains("EXAMPLE_WINTUN_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
+        var proof=journal.Any(x=>x.Contains(UseWintun.IsChecked==true?"EXAMPLE_WINTUN_CONFIRMED":"EXAMPLE_TAP_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
             journal.Any(x=>x.Contains("EXAMPLE_PEER ") && x.Contains("scope_confirmed=True"));
         var recovery=abRecord;
         bool controlledFault=TunAbFixture.RollbackMode=="fault";
@@ -747,7 +748,7 @@ public partial class MainWindow : Window
             AddLog($"AB_AUTO_BASELINE_MATCH {baseline?.ToString()??"UNKNOWN"}");
             AddLog($"AB_AUTO_RECOVERY_RECORD_ABSENT {recoveryAbsent}");
             AddLog($"AB_RESTORE {clean} phase={Connection.Phase}");
-            bool captured=TunWindows.IsWintunInstance(recovery?.PnpInstanceId) && recovery?.DeviceLaunchAttempted==true;
+            bool captured=recovery!=null && TunWindows.SessionInstance(recovery,recovery.PnpInstanceId) && recovery.DeviceLaunchAttempted;
             AddLog($"AB_SESSION_PNP_SAVED {captured}");
             if(recovery?.CleanupFailure!=null)AddLog("AB_CLEANUP_FAILURE "+recovery.CleanupFailure);
             bool repeat=false,foreignRejected=false,missingRejected=false;
@@ -759,7 +760,7 @@ public partial class MainWindow : Window
                 var foreign=Environment.GetEnvironmentVariable("PMT_AB_FOREIGN_PNP");
                 if(TunWindows.IsWintunInstance(foreign) && !TunWindows.SameInstance(recovery.PnpInstanceId,foreign))
                     foreignRejected=!await TunWindows.Recover(recovery with { PnpInstanceId=foreign },c=>code=c) &&
-                        code=="session-pnp-ownership-mismatch";
+                        code is "session-pnp-ownership-mismatch" or "session-pnp-id-unknown";
                 code=null;
                 missingRejected=!await TunWindows.Recover(recovery with { PnpInstanceId=null },c=>code=c) &&
                     code=="session-pnp-id-unknown";
@@ -1319,7 +1320,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error) when (error is InvalidOperationException or Win32Exception)
         { AddLog("Сведения о процессах Касперского недоступны."); }
-        AddLog("TUN · Xray 26.11.9, нативный Wintun, IPv4. Состояние расширения U-Boost проверяется в браузере.");
+        AddLog("TUN · Xray 26.11.9, выбранный TAP или Wintun, IPv4. Состояние расширения U-Boost проверяется в браузере.");
     }
 
     private void ExportClick(object sender, RoutedEventArgs e)

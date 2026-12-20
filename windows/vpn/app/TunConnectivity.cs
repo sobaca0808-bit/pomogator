@@ -22,22 +22,22 @@ internal sealed record TunChecks(TunProbe Resolver, TunProbe Windows, TunProbe H
     internal bool Success => Resolver.Success && Windows.Success && Https.Success;
     private bool BothHttpsFailed => DirectPinned is { Success: false } && SameEngine is { Success: false } && !Https.Success;
     internal string FailedStage => BothHttpsFailed ? "исходящий HTTPS через VLESS при активном TUN" :
-        !Resolver.Success ? "запрос к DNS на Wintun" :
-        !Windows.Success ? "системное разрешение DNS" : "HTTPS через Wintun";
+        !Resolver.Success ? "запрос к DNS на TUN" :
+        !Windows.Success ? "системное разрешение DNS" : "HTTPS через TUN";
     internal string Failure => BothHttpsFailed ?
         "Обе HTTPS-пробы по IPv4 завершились с ошибкой. Проверьте исходящий маршрут и соединение Xray с VPN-сервером." :
         !Resolver.Success && !Windows.Success ?
         "DNS-сервер TUN и системный DNS Windows не подтвердили разрешение имени." :
         !Resolver.Success ? "DNS-сервер TUN не подтвердил ответ через виртуальный интерфейс." :
-        !Windows.Success ? "DNS-сервер ответил через Wintun, но системный DNS Windows не разрешил контрольное имя." :
-        "DNS подтверждён, но контрольный HTTPS через Wintun не прошёл.";
+        !Windows.Success ? "DNS-сервер ответил через TUN, но системный DNS Windows не разрешил контрольное имя." :
+        "DNS подтверждён, но контрольный HTTPS через TUN не прошёл.";
 
     internal IEnumerable<string> Lines()
     {
-        yield return Resolver.Line("DNS-запрос к " + TunConfig.Resolver + " через Wintun");
+        yield return Resolver.Line("DNS-запрос к " + TunConfig.Resolver + " через TUN");
         yield return Windows.Line("Системное разрешение имён Windows");
-        yield return Https.Line("HTTPS через Wintun без системного прокси");
-        if (DirectPinned != null) yield return DirectPinned.Line("HTTPS напрямую через Wintun, закреплённая цель");
+        yield return Https.Line("HTTPS через TUN без системного прокси");
+        if (DirectPinned != null) yield return DirectPinned.Line("HTTPS напрямую через TUN, закреплённая цель");
         if (SameEngine != null) yield return SameEngine.Line("HTTPS через локальный вход того же Xray при активном TUN");
         if (DirectPinned != null && SameEngine != null) yield return Compare(DirectPinned.Success, SameEngine.Success);
         foreach (var line in Traffic ?? Array.Empty<string>()) yield return line;
@@ -45,8 +45,8 @@ internal sealed record TunChecks(TunProbe Resolver, TunProbe Windows, TunProbe H
     private static string Compare(bool direct, bool control) => (direct, control) switch
     {
         (true, true) => "Сравнение HTTPS · обе проверки прошли на одной IPv4-цели.",
-        (false, true) => "Сравнение HTTPS · VLESS в том же Xray доступен. Сбой наблюдается на пути через Wintun.",
-        (true, false) => "Сравнение HTTPS · Wintun доступен. Не прошёл контроль через локальный вход Xray.",
+        (false, true) => "Сравнение HTTPS · VLESS в том же Xray доступен. Сбой наблюдается на пути через TUN.",
+        (true, false) => "Сравнение HTTPS · TUN доступен. Не прошёл контроль через локальный вход Xray.",
         _ => "Сравнение HTTPS · обе проверки не подтверждены. Проверьте коды и события исходящего соединения Xray."
     };
 }
@@ -67,7 +67,7 @@ internal static class TunConnectivity
         Xray? userReference = null, TunProbe? userBefore = null)
     {
         var record = session.Record;
-        var adapter = TunWindows.Find(record.Id) ?? throw new VpnError("Интерфейс Wintun исчез перед проверкой трафика.");
+        var adapter = TunWindows.Find(record.Id) ?? throw new VpnError("Интерфейс TUN исчез перед проверкой трафика.");
         var index = TunWindows.Index(adapter);
         var resolver = IPAddress.Parse(record.InstalledDns);
         var lines = new List<string>();
@@ -128,8 +128,8 @@ internal static class TunConnectivity
         var pinned = await Tunnel(TunConfig.InternetProbe,TunConfig.InternetProbeHost);
         if(session.Lab) await ObservePacket(200000+flowPort);
         var afterHttps = await Capture();
-        lines.AddRange(afterHttps.Describe("HTTPS Wintun", previous, !pinned.Success));
-        await AddEngineEvents("HTTPS Wintun");
+        lines.AddRange(afterHttps.Describe("HTTPS TUN", previous, !pinned.Success));
+        await AddEngineEvents("HTTPS TUN");
         var proof=afterHttps.BidirectionalSince(previous);
         var https=pinned;
         if ((!pinned.Success || control is not { Success:true } || !proof) && session.Control is { } primary &&
@@ -142,7 +142,7 @@ internal static class TunConnectivity
             var baseline=await Capture();
             var other=await Tunnel(alt.Destination,"dns.google");
             afterHttps=await Capture();
-            lines.Add(other.Line("Пара B · Wintun без прокси 8.8.8.8:443 · TLS dns.google"));
+            lines.Add(other.Line("Пара B · TUN без прокси 8.8.8.8:443 · TLS dns.google"));
             await AddEngineEvents("Пара B");
             if(other.Success && afterHttps.BidirectionalSince(baseline) && (!pinned.Success || !proof))
             {
@@ -155,9 +155,9 @@ internal static class TunConnectivity
         {
             if (session.Reference is { } elevated)
             {
-                lines.Add(elevated.Before.Line("Канал VLESS до Wintun"));
+                lines.Add(elevated.Before.Line("Канал VLESS до TUN"));
                 if (elevated.After is { } after)
-                    lines.Add(after.Line("Канал VLESS при активном Wintun"));
+                    lines.Add(after.Line("Канал VLESS при активном TUN"));
                 else if (elevated.Before.Success)
                     lines.Add("Отдельный Xray с повышенными правами завершился до повторного замера.");
             }
@@ -168,7 +168,7 @@ internal static class TunConnectivity
                 if (userBefore is { Success: true } && userReference.Running)
                 {
                     regular = await CheckBeforeTun(userReference.Port, userReference.ProcessId, token);
-                    lines.Add(regular.Line("Исходный Xray с правами пользователя при активном Wintun"));
+                    lines.Add(regular.Line("Исходный Xray с правами пользователя при активном TUN"));
                 }
                 lines.Add(CompareReferences(session.Reference, regular));
             }
@@ -221,15 +221,15 @@ internal static class TunConnectivity
         if (elevated is not { Before.Success: true, After: { } after })
             return label + "отдельный Xray с повышенными правами не подтвердил пару замеров.";
         if (after.Success)
-            return label + "отдельный Xray с повышенными правами работает при активном Wintun. " +
+            return label + "отдельный Xray с повышенными правами работает при активном TUN. " +
                 "Сбой воспроизведён в Xray, который сам обслуживает TUN.";
         if (regular is { Success: true })
-            return label + "Xray с правами пользователя доступен, а оба процесса с повышенными правами отказали при активном Wintun. " +
+            return label + "Xray с правами пользователя доступен, а оба процесса с повышенными правами отказали при активном TUN. " +
                 "Нужно проверить фильтрацию с учётом контекста процесса.";
         if (regular is { Success: false })
-            return label + "оба контрольных процесса сначала работали и потеряли доступ после запуска Wintun. " +
+            return label + "оба контрольных процесса сначала работали и потеряли доступ после запуска TUN. " +
                 "Сбой также затрагивает Xray без входа TUN.";
-        return label + "отдельный Xray с повышенными правами потерял доступ после запуска Wintun. " +
+        return label + "отдельный Xray с повышенными правами потерял доступ после запуска TUN. " +
             "Для сравнения прав пользователя данных недостаточно.";
     }
 
@@ -257,7 +257,7 @@ internal static class TunConnectivity
         if (!flags.HasFlag(PeerTcp.Seen)) return prefix + "; сокет не зафиксирован за время наблюдения.";
         var details = new List<string>();
         if (flags.HasFlag(PeerTcp.ExpectedSource)) details.Add("ожидаемый IPv4 источника");
-        if (flags.HasFlag(PeerTcp.TunSource)) details.Add("IPv4 источника принадлежит Wintun");
+        if (flags.HasFlag(PeerTcp.TunSource)) details.Add("IPv4 источника принадлежит TUN");
         if (flags.HasFlag(PeerTcp.OtherSource)) details.Add("другой IPv4 источника");
         if (flags.HasFlag(PeerTcp.SynSent)) details.Add("SYN_SENT");
         if (flags.HasFlag(PeerTcp.Established)) details.Add("ESTABLISHED");

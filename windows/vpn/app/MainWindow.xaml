@@ -44,6 +44,7 @@
               <RadioButton x:Name="SystemMode" Content="Системный прокси Windows" Checked="ModeChanged" Margin="0,0,20,10"/>
               <RadioButton x:Name="TunMode" Content="VPN-туннель TUN" Checked="ModeChanged" Margin="0,0,0,10"/>
             </WrapPanel>
+            <CheckBox x:Name="UseWintun" Content="Резервный драйвер Wintun (по умолчанию TAP-Windows6)" Margin="0,0,0,8"/>
             <TextBlock x:Name="ModeHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
             <Button x:Name="FilterLab" Content="Проверить PPPoE · три режима и отчёт" Click="LabClick" Margin="0,0,0,8"/>
             <Button x:Name="RasLab" Content="Сравнить PPPoE в окне Windows" Click="LabClick" Margin="0,0,0,8"/>

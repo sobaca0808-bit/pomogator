@@ -161,6 +161,6 @@ internal static class TunExampleProbe
         log("EXAMPLE_PEER "+TunConnectivity.PeerLine(seen,peerRoute,session.Record.Before.Uplink)+
             $" · PID={session.CarrierPid} · scope_confirmed={external} · transport_tcp={session.PeerTcpTransport}");
         var accepted=Accepted(https,route&&routeFinal,packet,clean,connections==1) && external;
-        return new(accepted,$"{(accepted?"EXAMPLE_WINTUN_CONFIRMED":"EXAMPLE_WINTUN_NOT_CONFIRMED")} · {outcome} · IF={expectedIndex} · порт={port} · packets={packet} · cleanup={clean} · route_after_read={route} · route_final={routeFinal} · peer_scope={external} · connects={connections}",time.ElapsedMilliseconds);
+        return new(accepted,$"{(session.Record.UseTap ? (accepted?"EXAMPLE_TAP_CONFIRMED":"EXAMPLE_TAP_NOT_CONFIRMED") : (accepted?"EXAMPLE_WINTUN_CONFIRMED":"EXAMPLE_WINTUN_NOT_CONFIRMED"))} · {outcome} · IF={expectedIndex} · порт={port} · packets={packet} · cleanup={clean} · route_after_read={route} · route_final={routeFinal} · peer_scope={external} · connects={connections}",time.ElapsedMilliseconds);
     }
 }

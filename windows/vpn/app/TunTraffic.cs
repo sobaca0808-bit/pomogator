@@ -24,7 +24,7 @@ internal sealed record TunTrafficSample(TunPacketSample? Windows, TunXraySample?
         var tunDown = Difference(Xray?.InboundDownlink, earlier.Xray?.InboundDownlink);
         var vpnUp = Difference(Xray?.OutboundUplink, earlier.Xray?.OutboundUplink);
         var vpnDown = Difference(Xray?.OutboundDownlink, earlier.Xray?.OutboundDownlink);
-        yield return $"{phase} · пакеты Windows → Wintun: {Format(sent)}, Wintun → Windows: {Format(received)}; " +
+        yield return $"{phase} · пакеты Windows → TUN: {Format(sent)}, TUN → Windows: {Format(received)}; " +
             $"отброшено TX/RX: {Format(Difference(Windows?.OutputDiscards, earlier.Windows?.OutputDiscards))}/" +
             $"{Format(Difference(Windows?.InputDiscards, earlier.Windows?.InputDiscards))}; " +
             $"ошибки TX/RX: {Format(Difference(Windows?.OutputErrors, earlier.Windows?.OutputErrors))}/" +
@@ -32,8 +32,8 @@ internal sealed record TunTrafficSample(TunPacketSample? Windows, TunXraySample?
         yield return $"{phase} · байты полезной нагрузки Xray TUN ↑/↓: {Format(tunUp)}/{Format(tunDown)}; " +
             $"байты транспорта VLESS ↑/↓: {Format(vpnUp)}/{Format(vpnDown)}.";
         if (!explainFailure) yield break;
-        var indication = sent == 0 ? "Windows не зарегистрировала исходящие пакеты на Wintun." :
-            tunUp == 0 && sent > 0 ? "Wintun видел исходящие пакеты, полезная нагрузка на входе Xray не зарегистрирована." :
+        var indication = sent == 0 ? "Windows не зарегистрировала исходящие пакеты на TUN." :
+            tunUp == 0 && sent > 0 ? "TUN видел исходящие пакеты, полезная нагрузка на входе Xray не зарегистрирована." :
             vpnUp == 0 && tunUp > 0 ? "Xray принял полезную нагрузку TUN, передача через VLESS не зарегистрирована." :
             vpnDown == 0 && vpnUp > 0 ? "Транспорт VLESS передавал данные, ответа от транспорта не зарегистрировано." :
             tunDown == 0 && vpnDown > 0 ? "Транспорт VLESS получил данные, возврат полезной нагрузки в TUN не зарегистрирован." :

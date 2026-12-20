@@ -22,7 +22,7 @@ internal sealed record TunBaseline(int Uplink, string UplinkId, string[] Address
 }
 internal sealed record TunRecovery(Guid Id, string Peer, TunBaseline Before, string[]? InstalledRoutes = null,
     string InstalledDns = TunConfig.Resolver, string? PnpInstanceId = null, bool DeviceLaunchAttempted = false,
-    string? CleanupFailure = null);
+    string? CleanupFailure = null, bool UseTap = false, Guid? TapGuid = null);
 
 internal static class TunWindows
 {
@@ -89,16 +89,26 @@ internal static class TunWindows
         Same(expected, actual) && expected.InternetRoute == actual.InternetRoute &&
         (expected.PublicRoute == null || expected.PublicRoute == actual.PublicRoute);
 
-    internal static NetworkInterface? Find(Guid id) => NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(
-        adapter => adapter.Name == TunConfig.Adapter(id) && Guid.TryParse(adapter.Id, out var guid) && guid == TunConfig.AdapterId(id));
+    internal static Guid ExpectedGuid(TunRecovery record) => record.UseTap ? record.TapGuid ?? Guid.Empty : TunConfig.AdapterId(record.Id);
+    internal static NetworkInterface? Find(TunRecovery record) => NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(
+        adapter => adapter.Name == TunConfig.Adapter(record.Id) && Guid.TryParse(adapter.Id, out var guid) && guid == ExpectedGuid(record));
+    internal static NetworkInterface? Find(Guid id)
+    {
+        // The helper commits the dynamic TAP identity before configuring it.
+        // Never discover a TAP from name alone.
+        var saved=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
+        if(saved?.Id==id) return Find(saved);
+        return NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(adapter =>
+            adapter.Name==TunConfig.Adapter(id) && Guid.TryParse(adapter.Id,out var guid) && guid==TunConfig.AdapterId(id));
+    }
 
     internal static TunObservation Observe(TunRecovery record, IPAddress? publicProbe = null)
     {
-        var observation = new TunObservation(TunConfig.AdapterId(record.Id), TunConfig.Adapter(record.Id),
+        var observation = new TunObservation(ExpectedGuid(record), TunConfig.Adapter(record.Id),
             Uplink: record.Before.Uplink, ExpectedDns: record.InstalledDns);
         try
         {
-            var adapter = Find(record.Id);
+            var adapter = Find(record);
             if (adapter == null) return observation;
             observation = observation with { Status = adapter.OperationalStatus };
             var properties = adapter.GetIPProperties();
@@ -210,6 +220,19 @@ internal static class TunWindows
         IsWintunInstance(saved) && IsWintunInstance(observed) &&
         string.Equals(saved, observed, StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsTapInstance(string? id) => id != null && id.Length is > 8 and < 200 &&
+        System.Text.RegularExpressions.Regex.IsMatch(id, @"^ROOT\\NET\\[0-9A-Za-z{}._&-]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    internal static bool SessionInstance(TunRecovery record, string? id) => record.UseTap ? IsTapInstance(id) : IsWintunInstance(id);
+
+    private static bool TapHardware(string pnp)
+    {
+        if(!IsTapInstance(pnp))return false;
+        using var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\"+pnp);
+        return key?.GetValue("HardwareID") is string[] ids &&
+            ids.Any(x=>x.Equals(@"root\tap0901",StringComparison.OrdinalIgnoreCase)||x.Equals("tap0901",StringComparison.OrdinalIgnoreCase));
+    }
+
     private enum PnpState { Unknown, Absent, Present, Phantom }
 
     private const uint NoSuchDevNode = 0x0d;
@@ -220,7 +243,7 @@ internal static class TunWindows
 
     private static PnpState DeviceState(string? id)
     {
-        if (!IsWintunInstance(id)) return PnpState.Unknown;
+        if (!IsWintunInstance(id) && !IsTapInstance(id)) return PnpState.Unknown;
         uint result = CM_Locate_DevNodeW(out var node, id!, 0);
         if (result == 0) return Exact(node) ? PnpState.Present : PnpState.Unknown;
         if (result != NoSuchDevNode) return PnpState.Unknown;
@@ -232,7 +255,7 @@ internal static class TunWindows
         {
             var buffer = new StringBuilder(256);
             return CM_Get_Device_IDW(devnode, buffer, (uint)buffer.Capacity, 0) == 0 &&
-                SameInstance(id, buffer.ToString());
+                string.Equals(id,buffer.ToString(),StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -246,7 +269,7 @@ internal static class TunWindows
     // NetCfgInstanceId if the Connection key has disappeared. Never use it to pick an ID.
     private static Guid? DriverGuid(string pnp)
     {
-        if (!IsWintunInstance(pnp)) return Guid.Empty;
+        if (!IsWintunInstance(pnp) && !IsTapInstance(pnp)) return Guid.Empty;
         using var device = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + pnp);
         var driver = device?.GetValue("Driver") as string;
         if (driver == null) return null;
@@ -269,19 +292,24 @@ internal static class TunWindows
 
     private static bool CurrentOwnership(TunRecovery record)
     {
-        if (!IsWintunInstance(record.PnpInstanceId)) return false;
-        var reg = Registration(record.Id);
-        return OwnershipMatches(TunConfig.AdapterId(record.Id), TunConfig.Adapter(record.Id),
+        if (!SessionInstance(record,record.PnpInstanceId) || ExpectedGuid(record)==Guid.Empty) return false;
+        var reg = Registration(ExpectedGuid(record));
+        if(!record.UseTap) return OwnershipMatches(ExpectedGuid(record), TunConfig.Adapter(record.Id),
             record.PnpInstanceId, reg.Exists, reg.Alias, reg.Pnp, DriverGuid(record.PnpInstanceId!));
+        // ROOT\NET is shared by many devices. Require exact persisted ID,
+        // TAP hardware ID and original NetCfgInstanceId; never delete from enumeration.
+        if(!TapHardware(record.PnpInstanceId!) || DriverGuid(record.PnpInstanceId!)!=ExpectedGuid(record))return false;
+        return !reg.Exists || reg.Alias==TunConfig.Adapter(record.Id) &&
+            string.Equals(reg.Pnp,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool InterfaceConflict(Guid id)
+    private static bool InterfaceConflict(TunRecovery record)
     {
-        var guid = TunConfig.AdapterId(id);
-        var name = TunConfig.Adapter(id);
+        var guid = ExpectedGuid(record);
+        var name = TunConfig.Adapter(record.Id);
         var matching = NetworkInterface.GetAllNetworkInterfaces().Where(a =>
             string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase) ||
-            Guid.TryParse(a.Id, out var actual) && actual == guid).ToArray();
+            guid!=Guid.Empty && Guid.TryParse(a.Id, out var actual) && actual == guid).ToArray();
         return matching.Length > 1 || matching.Any(a => a.Name != name ||
             !Guid.TryParse(a.Id, out var actual) || actual != guid);
     }
@@ -290,21 +318,49 @@ internal static class TunWindows
     {
         try
         {
-            if (Find(record.Id) == null || InterfaceConflict(record.Id)) return null;
-            var reg = Registration(record.Id);
-            if (!reg.Exists || !IsWintunInstance(reg.Pnp) || DeviceState(reg.Pnp) != PnpState.Present) return null;
-            return OwnershipMatches(TunConfig.AdapterId(record.Id), TunConfig.Adapter(record.Id),
-                reg.Pnp, reg.Exists, reg.Alias, reg.Pnp, DriverGuid(reg.Pnp!)) ? reg.Pnp : null;
+            if (Find(record) == null || InterfaceConflict(record)) return null;
+            var reg = Registration(ExpectedGuid(record));
+            if (!reg.Exists || !SessionInstance(record,reg.Pnp) || DeviceState(reg.Pnp) != PnpState.Present) return null;
+            var learned=record with {PnpInstanceId=reg.Pnp};
+            return CurrentOwnership(learned) ? reg.Pnp : null;
         }
-        catch (Exception) { return null; } // no identity proof, no permission to delete
+        catch (Exception) { return null; }
     }
 
     internal static bool Clean(TunRecovery record)
     {
-        if (Find(record.Id) != null || InterfaceConflict(record.Id) || Registration(record.Id).Exists) return false;
-        // A launched session without a saved device ID is UNKNOWN, even when IP Helper sees nothing.
+        if (Find(record) != null || InterfaceConflict(record) ||
+            ExpectedGuid(record)!=Guid.Empty && Registration(ExpectedGuid(record)).Exists) return false;
         if (record.PnpInstanceId == null) return !record.DeviceLaunchAttempted;
-        return DeviceState(record.PnpInstanceId) == PnpState.Absent;
+        return SessionInstance(record,record.PnpInstanceId) && DeviceState(record.PnpInstanceId) == PnpState.Absent;
+    }
+
+    internal static async Task<TunRecovery> CreateTap(TunRecovery record,CancellationToken token)
+    {
+        if(!record.UseTap || record.TapGuid!=null || record.PnpInstanceId!=null || !record.DeviceLaunchAttempted)
+            throw new VpnError("Некорректная запись создания TAP.");
+        var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"OpenVPN","bin","tapctl.exe");
+        // Exact hash of the signed official OpenVPN 2.7.10 MSI's tapctl. Never run
+        // another exe from PATH, the working directory or a user writable folder.
+        if(!File.Exists(exe) || !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(exe))).Equals(
+            "74C5A202DA94902CAE874B342C59DEE40F0D999A1A3A551730C557E54FCDAB9B",StringComparison.OrdinalIgnoreCase))
+            throw new VpnError("Не найден проверенный TAP из OpenVPN 2.7.10. Установите официальный подписанный драйвер или выберите Wintun.");
+        using var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\NET");
+        var prior=(root?.GetSubKeyNames()??[]).Select(x=>@"ROOT\NET\"+x).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        token.ThrowIfCancellationRequested();
+        var result=await Run(exe,"create","--hwid",@"root\tap0901","--name",TunConfig.Adapter(record.Id));
+        if(result?.Exit!=0)throw new VpnError("Штатное создание TAP не завершилось.");
+        var ids=System.Text.RegularExpressions.Regex.Matches(result.Value.Output,@"\{[0-9A-Fa-f-]{36}\}").Select(m=>m.Value).Distinct().ToArray();
+        if(ids.Length!=1 || !Guid.TryParse(ids[0],out var guid)||guid==Guid.Empty)
+            throw new VpnError("TAP не вернул точный GUID. Неподтверждённое устройство не удаляется.");
+        var candidate=record with {TapGuid=guid};
+        var watch=Stopwatch.StartNew();
+        do {
+            var pnp=CapturePnpInstance(candidate);
+            if(pnp!=null && !prior.Contains(pnp))return candidate with {PnpInstanceId=pnp};
+            await Task.Delay(200);
+        }while(watch.Elapsed<TimeSpan.FromSeconds(8));
+        throw new VpnError("Не подтверждён точный GUID/PnP ID TAP.");
     }
 
     internal static async Task<bool> Recover(TunRecovery record, Action<string>? diagnostic = null)
@@ -312,13 +368,13 @@ internal static class TunWindows
         try
         {
             if (Clean(record)) { diagnostic?.Invoke("already-clean"); return true; }
-            if (!IsWintunInstance(record.PnpInstanceId)) return Refuse("session-pnp-id-unknown");
-            if (InterfaceConflict(record.Id) || !CurrentOwnership(record)) return Refuse("session-pnp-ownership-mismatch");
+            if (!SessionInstance(record,record.PnpInstanceId)) return Refuse("session-pnp-id-unknown");
+            if (InterfaceConflict(record) || !CurrentOwnership(record)) return Refuse("session-pnp-ownership-mismatch");
             var pnp = record.PnpInstanceId!;
             var state = DeviceState(pnp);
             if (state is PnpState.Unknown or PnpState.Absent)
                 return Refuse("pnp-state-unconfirmed");
-            var adapter = Find(record.Id);
+            var adapter = Find(record);
             if (adapter != null)
             {
                 if (state != PnpState.Present) return Refuse("pnp-network-state-mismatch");
@@ -329,13 +385,13 @@ internal static class TunWindows
                 var routes = await ReadRoutes(Index(adapter));
                 if (routes == null) return Refuse("could-not-read-routes");
                 var planned = (record.InstalledRoutes ?? TunConfig.Routes(IPAddress.Parse(record.Peer))).ToHashSet();
-                if (routes.Any(route => !OwnRoute(route, planned))) return Refuse("unrecognized-route");
+                if (routes.Any(route => !OwnRoute(route, planned, record.UseTap))) return Refuse("unrecognized-route");
             }
             // Revalidate after asynchronous checks. Present-to-PnP-only and phantom are
             // both eligible only with the exact saved ID and the current original GUID binding.
             if (Clean(record)) { diagnostic?.Invoke("already-clean"); return true; }
-            if (InterfaceConflict(record.Id) || !CurrentOwnership(record) ||
-                DeviceState(pnp) != state || (Find(record.Id) != null) != (adapter != null))
+            if (InterfaceConflict(record) || !CurrentOwnership(record) ||
+                DeviceState(pnp) != state || (Find(record) != null) != (adapter != null))
                 return Refuse("session-pnp-state-changed");
             // No wildcard, /deviceid, /subtree, driver removal, or enumeration-based fallback.
             var result = await Run(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), "/remove-device", pnp);
@@ -353,12 +409,13 @@ internal static class TunWindows
         }
     }
 
-    internal static bool OwnRoute(string row, IReadOnlySet<string> planned)
+    internal static bool OwnRoute(string row, IReadOnlySet<string> planned, bool tap=false)
     {
         var parts = row.Split('|');
-        if (parts.Length != 3 || parts[1] is not ("0.0.0.0" or "::") ||
+        if (parts.Length != 3 || parts[1] is not ("0.0.0.0" or "::" or "198.18.240.2") ||
             !int.TryParse(parts[2], out var metric)) return false;
-        if (planned.Contains(parts[0])) return metric == 0;
+        if (planned.Contains(parts[0])) return metric == 0 && parts[1]==(tap ? "198.18.240.2" : "0.0.0.0");
+        if(parts[1]=="198.18.240.2")return false;
         return parts[0] is TunConfig.Address + "/32" or "198.18.240.0/30" or "198.18.240.3/32" or
             "255.255.255.255/32" or "224.0.0.0/4" or "ff00::/8" or "fe80::/64" or "169.254.0.0/16" ||
             parts[0].StartsWith("fe80:", StringComparison.OrdinalIgnoreCase) && parts[0].EndsWith("/128", StringComparison.Ordinal);
@@ -372,7 +429,7 @@ internal static class TunWindows
     }
 
     private static string ConnectionKey(Guid id) =>
-        @"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\" + TunConfig.AdapterId(id).ToString("B") + @"\Connection";
+        @"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\" + id.ToString("B") + @"\Connection";
 
     private static async Task<string[]?> ReadRoutes(int index)
     {
@@ -393,7 +450,7 @@ internal static class TunWindows
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start);
         if (process == null) return null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Path.GetFileName(executable).Equals("tapctl.exe",StringComparison.OrdinalIgnoreCase)?25:5));
         var read = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var errors = process.StandardError.ReadToEndAsync(timeout.Token);
         try

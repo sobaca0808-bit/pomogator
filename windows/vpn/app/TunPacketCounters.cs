@@ -18,7 +18,7 @@ internal static class TunPacketCounters
             var index = TunWindows.Index(adapter);
             if (index <= 0) return null;
             var row = new InterfaceRow { Index = (uint)index };
-            if (GetIfEntry2(ref row) != 0 || row.InterfaceId != TunConfig.AdapterId(id)) return null;
+            if (GetIfEntry2(ref row) != 0 || !Guid.TryParse(adapter.Id,out var ownGuid) || row.InterfaceId != ownGuid) return null;
             return new TunPacketSample(
                 Sum(row.OutputUnicast, row.OutputNonUnicast),
                 Sum(row.InputUnicast, row.InputNonUnicast),

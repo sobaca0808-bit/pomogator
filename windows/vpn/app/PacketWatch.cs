@@ -58,7 +58,7 @@ internal sealed class PacketWatch(string target,int remotePort, Guid? sessionId=
             }
             catch { components.Clear(); adapterIds.Clear(); }
             if(Strict && (expectedIndex<=0 || TunWindows.Find(sessionId!.Value) is not { } exact || TunWindows.Index(exact)!=expectedIndex || adapterIds.Count==0))
-                return "PktMon · компонент текущего Wintun не подтверждён";
+                return "PktMon · компонент текущего TUN не подтверждён";
             if(Strict && TraceOwner.All().Any(x=>x.IsPktMon)) return "PktMon · чужой сеанс уже работает";
             // Small circular ETL files lost whole portions of short successful TCP traces in CI.
             if(new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace<512L*1024*1024)
@@ -281,7 +281,7 @@ internal sealed class TcpEvidence
         var ids=ordered.Where(Same).Select(x=>x.Component)
             .Concat(ack>=0?new[]{ordered[ack].Component}:Array.Empty<uint>())
             .Concat(ordered.Where(Alert).Select(x=>x.Component)).Concat(bindings).Distinct().ToArray();
-        foreach(var id in ids.Take(8))lines.Add($"C{id}{(bindings.Contains(id)?" (IF Wintun)":"")}={names.GetValueOrDefault(id,"имя недоступно")}");
+        foreach(var id in ids.Take(8))lines.Add($"C{id}{(bindings.Contains(id)?" (IF TUN)":"")}={names.GetValueOrDefault(id,"имя недоступно")}");
         var indexes=Enumerable.Range(0,ordered.Length).Where(i=>Same(ordered[i])||Alert(ordered[i])||i==ack).ToArray();
         var keep=new[]{first,ack,reset,drop}.Where(i=>i>=0).Concat(indexes).Distinct().Take(15).OrderBy(i=>i);
         var events=new List<string>();

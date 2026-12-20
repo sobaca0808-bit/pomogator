@@ -36,11 +36,11 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     internal bool PeerTcpTransport { get; private set; }
     internal TunControlEndpoint? Control { get; private set; }
     internal TunReference? Reference { get; private set; }
-    internal TunRecovery Record { get; } = record;
+    internal TunRecovery Record { get; private set; } = record;
     private bool recoveryArmed;
 
     private static bool SamePlan(TunRecovery expected, TunRecovery saved) => expected.Id == saved.Id &&
-        expected.Peer == saved.Peer && expected.InstalledDns == saved.InstalledDns &&
+        expected.UseTap == saved.UseTap && (expected.TapGuid==null || expected.TapGuid==saved.TapGuid) && expected.Peer == saved.Peer && expected.InstalledDns == saved.InstalledDns &&
         TunWindows.MatchesBaseline(expected.Before, saved.Before) && TunWindows.MatchesBaseline(saved.Before, expected.Before) &&
         (expected.InstalledRoutes ?? []).SequenceEqual(saved.InstalledRoutes ?? []);
 
@@ -70,6 +70,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         if (TunAbFixture.Active) direct = TunAbFixture.Direct;
 #endif
         await Exchange(new TunRequest(Record.Peer, profile with { Full = null }, false, Record.Before, lab, direct), token);
+        Record=SavedRecovery();
     }
 
     internal async Task RestoreAsync(CancellationToken token)
@@ -286,11 +287,19 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             record = record with { DeviceLaunchAttempted = true };
             LocalData.Save(LocalData.TunRecovery, record);
             launchedByWorker = true;
+            if(record.UseTap)
+            {
+                diagnostic.HelperStage("tap-create");
+                var owned=await TunWindows.CreateTap(record,alive.Token);
+                LocalData.Save(LocalData.TunRecovery,owned);
+                record=owned;
+                diagnostic.HelperStage("tap-owned");
+            }
             diagnostic.HelperStage("tun-core-start");
             var start = Xray.StartAsync(image, config, port,
                 alive.Token, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback, inheritConsole: true, startupSeconds: request.Lab ? 50 : 24,
                 diagnosticStream: diagnostic.ReadStream, startupStage: (stage,pid)=>{ Volatile.Write(ref tunPid,pid); diagnostic.ProcessStage(stage,pid); }, startupExit: diagnostic.Exited,
-                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true, filterLab: request.Lab);
+                tunEgress: TunEgress.ForProfile(peer, source, record.Before.Uplink, profile), stageTcp: true, filterLab: request.Lab, tapGuid: record.UseTap ? record.TapGuid : null);
             while (!start.IsCompleted)
             {
                 RememberInstance();
@@ -305,8 +314,8 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             {
                 RememberInstance();
                 var state = TunWindows.Observe(record);
-                return observation = state.Ready && (!diagnostic.Started || !diagnostic.GVisor) ?
-                    state with { ErrorCode = diagnostic.GVisor ? "TUN_ENGINE_NOT_READY" : "TUN_GVISOR_NOT_CONFIRMED" } : state;
+                return observation = state.Ready && (!diagnostic.Started || !diagnostic.GVisor || diagnostic.Tap!=record.UseTap) ?
+                    state with { ErrorCode = diagnostic.Tap!=record.UseTap ? "TUN_ADAPTER_MISMATCH" : diagnostic.GVisor ? "TUN_ENGINE_NOT_READY" : "TUN_GVISOR_NOT_CONFIRMED" } : state;
             }, () => engine.Running,
                 TimeSpan.FromSeconds(request.Lab ? 45 : 10), TimeSpan.FromMilliseconds(300), alive.Token);
             if (await Task.WhenAny(wait, runtime) == runtime) alive.Cancel();
@@ -317,8 +326,8 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 throw new VpnError(failure);
             }
             RememberInstance();
-            if (record.PnpInstanceId == null)
-                throw new VpnError("Точный PnP ID Wintun не сохранён. Безопасное восстановление не подтверждено.");
+            if (record.PnpInstanceId == null || record.UseTap && record.TapGuid==null)
+                throw new VpnError("Точный PnP ID виртуального адаптера не сохранён. Безопасное восстановление не подтверждено.");
 #if TUN_AB_UI
             // Runner-only startup checkpoint. No fault hook in the field assembly.
             if (TunAbFixture.Active && TunAbFixture.RollbackMode is "normal" or "fault")
@@ -355,7 +364,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             if (referenceEngine is not { Running: true } || !WindowsLifetime.OwnsLoopback(linkPort, referenceEngine.ProcessId))
                 throw new VpnError("Транспорт VLESS остановлен.");
             diagnostic.HelperStage("ready");
-            var note = (direct ? "TUN B · напрямую в VLESS (без loopback-звена)" : "TUN A · VLESS через loopback-звено") +
+            var note = (record.UseTap ? "TAP-Windows6 · " : "Wintun · ") + (direct ? "TUN B · напрямую в VLESS (без loopback-звена)" : "TUN A · VLESS через loopback-звено") +
                 (request.Lab ? " · пошаговый эксперимент" : " · единая транзакция") + " · " + diagnostic.Stages + " · " + diagnostic.StartupReport;
             await Send(channel, new TunReply(true, "", observation, EngineNote: note, DiagnosticsPort: diagnosticsPort,
                 EnginePid: engine.ProcessId, Control: control, Reference: reference, CarrierPid: direct ? engine.ProcessId : referenceEngine.ProcessId), boot.Token);
@@ -502,6 +511,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                     finally { engine.Dispose(); }
                     engineStopped=true;
                 }
+                else if (launchedByWorker && Volatile.Read(ref tunPid)==0) engineStopped=true;
                 else if (launchedByWorker && Volatile.Read(ref tunPid)>0)
                 {
                     try { using var child=Process.GetProcessById(Volatile.Read(ref tunPid)); engineStopped=child.HasExited; }

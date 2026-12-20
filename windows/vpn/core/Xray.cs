@@ -71,7 +71,7 @@ public sealed class Xray : IDisposable
     public static async Task<Xray> StartAsync(string executable, string config, int port, CancellationToken token,
         Func<Process, IDisposable?>? protect = null, Func<int, int, bool>? ownsPort = null, Action? started = null, bool inheritConsole = false, int startupSeconds = 6,
         Action<string>? diagnosticLine = null, Action<int>? startupExit = null, TunEgress? tunEgress = null, bool stageTcp = false, bool filterLab = false,
-        Action<string, string?>? diagnosticStream = null, Action<string, int>? startupStage = null)
+        Action<string, string?>? diagnosticStream = null, Action<string, int>? startupStage = null, Guid? tapGuid = null)
     {
         var info = new ProcessStartInfo(executable) {
             UseShellExecute = false, CreateNoWindow = !inheritConsole, RedirectStandardInput = true,
@@ -84,6 +84,8 @@ public sealed class Xray : IDisposable
         info.Environment.Remove("XRAY_LOCATION_CONFIG");
         info.Environment.Remove("XRAY_LOCATION_CONFDIR");
         info.Environment.Remove("XRAY_VMESS_AEAD_FORCED");
+        info.Environment.Remove("POMOGATOR_TAP_GUID");
+        if(tapGuid is { } guid) info.Environment["POMOGATOR_TAP_GUID"]=guid.ToString("B");
         TunEgress.Configure(info, tunEgress);
         info.Environment["POMOGATOR_FILTER_LAB"] = filterLab && stageTcp && tunEgress?.Protocol == ProtocolType.Tcp ? "1" : "0";
         info.Environment["POMOGATOR_STAGE_TCP"] = stageTcp && tunEgress != null ? "1" : "0";
