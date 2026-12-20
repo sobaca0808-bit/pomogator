@@ -1,68 +1,44 @@
-name: Audit exact blocked B artifact (static only)
+name: Protected delivery verification (original artifact)
 on:
   push:
-    branches: [audit/048-b-rollback-artifact-security]
+    branches: [audit/048-b-protected-delivery]
 permissions:
   contents: read
   actions: read
 jobs:
-  windows-signatures-defender:
+  protected-windows:
     runs-on: windows-latest
-    timeout-minutes: 22
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record observation start before downloading the sample
+      - name: Require active real-time Defender and zero exclusions before sample
         shell: pwsh
-        run: |
-          New-Item audit-results -ItemType Directory -Force | Out-Null
-          [DateTime]::UtcNow.ToString('o') | Set-Content audit-start.txt
-          try { Get-MpComputerStatus -ErrorAction Stop | Select-Object AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | ConvertTo-Json | Set-Content audit-results/defender-status-before-download.json } catch { $_.Exception.Message | Set-Content audit-results/defender-status-before-download.txt }
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50626442038
-          name: PomogatorVpn-0.4.8-B-rollback-win-x64
-          path: candidate
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49759924178
-          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
-          path: base-kit
-      - name: Static provenance, Authenticode and Microsoft Defender only
-        if: always()
-        shell: pwsh
-        run: |
-          & windows/vpn/stand/Audit-B-Artifact.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: blocked-b-windows-static-report
-          path: audit-results/
-          if-no-files-found: warn
-  clamav-static:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: 50626442038
           name: PomogatorVpn-0.4.8-B-rollback-win-x64
           path: candidate
-      - name: Exact archive and extracted files scan (no execution or upload to external scanner)
-        shell: bash
-        run: bash windows/vpn/stand/Audit-B-ClamAV.sh
+      - name: Full protected scan of original ZIP and all files
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Defender.ps1
+      - name: Install only WebSocket client for reading ordinary Chrome UI
+        shell: pwsh
+        run: python -m pip install websocket-client==1.8.0
+      - name: Real protected Chrome original download, stop at warning
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python windows/vpn/stand/Delivery-Chrome.py
+      - name: Native Explorer extraction and ordinary WPF launch, only after Chrome success
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Explorer.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: blocked-b-clamav-report
-          path: audit-results/
+          name: protected-delivery-report
+          path: delivery-report/
           if-no-files-found: warn
