@@ -1,0 +1,49 @@
+name: 0.4.9 exact ZIP ordinary delivery check (no rebuild)
+on:
+  push:
+    branches: [test/049-delivery-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-zip:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm real-time Defender and no exclusions
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
+      - name: Retrieve and verify previously published exact ZIP (no build)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python windows/vpn/stand/Check-049-Exact-Zip.py
+      - name: Scan identical ZIP and files
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage runtime
+      - name: Standard protected Chrome download of the same ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: '17388732763'
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install websocket-client==1.8.0
+          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
+          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+          if($LASTEXITCODE -ne 0){throw 'Protected download failed; stop'}
+      - name: Actual Explorer extraction
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Extract
+      - name: Ordinary shell launch with exact 0.4.9 title and normal close
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Launch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gvisor-049-exact-delivery-evidence
+          path: delivery-report/
+          if-no-files-found: warn

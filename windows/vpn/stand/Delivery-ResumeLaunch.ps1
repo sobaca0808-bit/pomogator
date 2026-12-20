@@ -131,7 +131,7 @@ public static class StandWindows {
         if($warn.Count){throw 'Visible Windows security/consent warning or dialog; no interaction or alternate launch'}
         $apps=@(Get-Process PomogatorVpn -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $session -and $_.Path -eq $exe})
         if($apps.Count -gt 1){throw 'More than one target process'}
-        if($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne 0 -and $apps[0].MainWindowTitle -match 'ПОМОГАТОР VPN 0\.4\.8.*кандидат B'){
+        if($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne 0 -and $apps[0].MainWindowTitle -match 'ПОМОГАТОР VPN 0\.4\.9.*gVisor TCP'){
             $app=$apps[0];break
         }
         if($worker.HasExited -and $worker.ExitCode -ne 0){throw "Shell worker failed: $progress"}
