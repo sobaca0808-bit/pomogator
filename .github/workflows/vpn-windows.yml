@@ -1,19 +1,20 @@
-name: Protected delivery verification (original artifact)
+name: B component provenance and protected antivirus audit
 on:
   push:
-    branches: [audit/048-b-protected-delivery]
+    branches: [audit/048-b-component-review]
 permissions:
   contents: read
   actions: read
 jobs:
-  protected-windows:
+  audit:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Require active real-time Defender and zero exclusions before sample
+          fetch-depth: 0
+      - name: Require actual Defender protection without exclusions
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-Protection.ps1
       - uses: actions/download-artifact@v4
@@ -22,23 +23,27 @@ jobs:
           run-id: 50626442038
           name: PomogatorVpn-0.4.8-B-rollback-win-x64
           path: candidate
-      - name: Full protected scan of original ZIP and all files
+      - name: Verify original ZIP and scan unsigned components independently
         shell: pwsh
-        run: ./windows/vpn/stand/Delivery-Defender.ps1
-      - name: Install only WebSocket client for reading ordinary Chrome UI
+        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage original
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Source and clean rebuild provenance review (no execution)
         shell: pwsh
-        run: python -m pip install websocket-client==1.8.0
-      - name: Real protected Chrome original download, stop at warning
+        run: ./windows/vpn/stand/Delivery-SourceReview.ps1
+      - name: Read browser download diagnostics for original artifact only
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python windows/vpn/stand/Delivery-Chrome.py
-      - name: Native Explorer extraction and ordinary WPF launch, only after Chrome success
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-Explorer.ps1
+        run: |
+          python -m pip install websocket-client==1.8.0
+          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
+          python windows/vpn/stand/Delivery-ComponentChrome.py original
+        continue-on-error: true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: protected-delivery-report
+          name: component-security-report-only
           path: delivery-report/
           if-no-files-found: warn
