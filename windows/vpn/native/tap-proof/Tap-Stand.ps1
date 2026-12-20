@@ -25,32 +25,37 @@ $mp=Get-MpComputerStatus -ErrorAction Stop
 Log "DEFENDER RealTime=$($mp.RealTimeProtectionEnabled) Antivirus=$($mp.AntivirusEnabled)"
 if(!$mp.RealTimeProtectionEnabled -or !$mp.AntivirusEnabled){throw 'Protection not active on stand'}
 $driverBefore=@(Get-WindowsDriver -Online | Select-Object -ExpandProperty Driver)
-$guid=$null; $ownedId=$null; $ctl=$null; $created=$false; $stageInf=$null; $testOK=$false; $fail=$null
+$guid=$null; $ownedId=$null; $ctl=$null; $created=$false; $stageInf=$null; $ownDriverName=$null; $installAttempted=$false; $product=$null; $testOK=$false; $fail=$null
 try {
-    $msi=Join-Path $work 'OpenVPN-2.6.22-I001-amd64.msi'
-    Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.6.22-I001-amd64.msi' -OutFile $msi
+    if($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP){throw 'Only disposable hosted stand allowed'}
+    $old=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -match '^OpenVPN')
+    if($old.Count -or @(Get-NetAdapter -IncludeHidden | Where-Object {$_.InterfaceDescription -match '(?i)TAP-Windows|OpenVPN'}).Count){throw 'Existing OpenVPN/TAP installation; stand refuses to proceed'}
+    $msi=Join-Path $work 'OpenVPN-2.7.10-I001-amd64.msi'
+    Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile $msi
     Signed $msi 'OpenVPN'
-    $extract=Join-Path $work 'extracted';New-Item $extract -ItemType Directory | Out-Null
-    # Administrative extraction only. No installation of OpenVPN service, UI or filters.
-    $p=Start-Process msiexec.exe -ArgumentList @('/a',('"'+$msi+'"'),'/qn','ADDLOCAL=ALL',('TARGETDIR="'+$extract+'"')) -Wait -PassThru
-    if($p.ExitCode -ne 0){throw "MSI extraction failed: $($p.ExitCode)"}
-    $ctls=@(Get-ChildItem $extract -Filter tapctl.exe -Recurse -File)
-    if($ctls.Count -ne 1){throw "No unique tapctl.exe ($($ctls.Count))"};$ctl=$ctls[0].FullName;Signed $ctl 'OpenVPN'
-    $allInf=@(Get-ChildItem $extract -Filter '*.inf' -Recurse -File -Force)
-    foreach($f in $allInf){Log "INF_INVENTORY $($f.Name) parent=$($f.Directory.Name) SHA256=$((Get-FileHash $f.FullName -Algorithm SHA256).Hash)"}
-    $infs=@($allInf | Where-Object {(Get-Content $_.FullName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
-    if($infs.Count -ne 1){throw "No unique signed TAP model INF ($($infs.Count)) out of $($allInf.Count)"}
-    $inf=$infs[0].FullName
-    $infText=Get-Content $inf -Raw
+    if((Get-FileHash $msi -Algorithm SHA256).Hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3'){throw 'Official MSI hash differs from previously verified file'}
+    # Standard signed MSI installation: only TAP driver features; no VPN service or DCO.
+    $installAttempted=$true
+    $p=Start-Process msiexec.exe -ArgumentList @('/i',('"'+$msi+'"'),'/qn','/norestart','ADDLOCAL=Drivers,Drivers.TAPWindows6',('INSTALLDIR="'+(Join-Path $env:ProgramFiles 'OpenVPN')+'"'),('/L*v "'+(Join-Path $root 'TAP-MSI-INSTALL.log')+'"')) -Wait -PassThru
+    Log "MSI_INSTALL_EXIT=$($p.ExitCode)"
+    if($p.ExitCode -ne 0){throw "MSI install did not complete without reboot: $($p.ExitCode)"}
+    $installed=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -match '^OpenVPN')
+    if($installed.Count -ne 1 -or $installed[0].PSChildName -notmatch '^\{[0-9a-fA-F-]{36}\}$'){throw 'Unique installed MSI product identity not proven'}
+    $product=$installed[0].PSChildName
+    Log "MSI_PRODUCT=$product"
+    if(@(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue | Where-Object Status -eq Running).Count){throw 'Unexpected OpenVPN service active'}
+    $ctls=@(Get-ChildItem (Join-Path $env:ProgramFiles 'OpenVPN') -Filter tapctl.exe -Recurse -File)
+    if($ctls.Count -ne 1){throw "No unique installed tapctl.exe ($($ctls.Count))"};$ctl=$ctls[0].FullName;Signed $ctl 'OpenVPN'
+    $driverNew=@(Get-WindowsDriver -Online | Where-Object {$driverBefore -notcontains $_.Driver -and $_.OriginalFileName -and (Test-Path $_.OriginalFileName) -and (Get-Content $_.OriginalFileName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
+    if($driverNew.Count -ne 1){throw "No unique installed TAP driver ($($driverNew.Count))"}
+    $stageInf=$driverNew[0].OriginalFileName;$ownDriverName=$driverNew[0].Driver
+    $infText=Get-Content $stageInf -Raw
     $hwId=if($infText -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*root\\tap0901\s*(?:;.*)?$'){'root\tap0901'}else{'tap0901'}
-    Log "TAP_MODEL_ID $hwId"
-    $cat=@(Get-ChildItem (Split-Path $inf) -Filter '*.cat' -File);if($cat.Count -ne 1){throw 'No unique CAT'};Signed $cat[0].FullName 'Microsoft Windows Hardware Compatibility Publisher'
-    $sys=@(Get-ChildItem (Split-Path $inf) -Filter '*.sys' -File);if($sys.Count -ne 1){throw 'No unique SYS'};Log "DRIVER_SHA256 $((Get-FileHash $sys[0].FullName -Algorithm SHA256).Hash)"
-    # The catalog is verified by normal PnP installation, never bypass signing.
-    if(@(Get-NetAdapter -IncludeHidden | Where-Object {$_.InterfaceDescription -match '(?i)TAP-Windows'}).Count -gt 0){throw 'Preexisting TAP adapter: stand fixture refuses to proceed'}
-    $stageInf=$inf
-    & pnputil.exe /add-driver $inf | Out-Host
-    if($LASTEXITCODE -ne 0){throw "PnP staging failed: $LASTEXITCODE"}
+    Log "TAP_MODEL_ID $hwId OEM=$ownDriverName"
+    $cat=@(Get-ChildItem (Split-Path $stageInf) -Filter '*.cat' -File)
+    if($cat.Count -ne 1){throw 'No unique CAT'};Signed $cat[0].FullName 'Microsoft Windows Hardware Compatibility Publisher'
+    $sys=@(Get-ChildItem (Split-Path $stageInf) -Filter '*.sys' -File)
+    if($sys.Count -ne 1){throw 'No unique SYS'};Log "DRIVER_SHA256 $((Get-FileHash $sys[0].FullName -Algorithm SHA256).Hash)"
     $name='PmtTap-'+[guid]::NewGuid().ToString('N').Substring(0,12)
     $out=(& $ctl create --hwid $hwId --name $name | Out-String).Trim()
     if($LASTEXITCODE -ne 0){throw "tapctl create: $LASTEXITCODE"}
@@ -63,6 +68,9 @@ try {
     $hw=@((Get-PnpDeviceProperty -InstanceId $w[0].PNPDeviceID -KeyName DEVPKEY_Device_HardwareIds).Data)
     if($hw -notcontains $hwId -or $before.pnp -contains $w[0].PNPDeviceID){throw 'Device ownership not verified'}
     $ownedId=$w[0].PNPDeviceID
+    $signed=@(Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -eq $ownedId)
+    if($signed.Count -ne 1 -or !$signed[0].IsSigned -or $signed[0].InfName -ne $ownDriverName){throw 'Installed adapter driver signature/identity not proven'}
+    Log "ACTIVE_DRIVER_SIGNED=$($signed[0].IsSigned) SIGNER=$($signed[0].Signer) INF=$($signed[0].InfName)"
     Log "TAP_OWNERSHIP_CONFIRMED GUID=$guid IF=$idx PNP=$ownedId DRIVER=$($a[0].DriverVersion)"
     # Only the test route, and no existing route to the test prefix.
     if(@(Get-NetRoute -DestinationPrefix '198.51.100.10/32' -ErrorAction SilentlyContinue|Where-Object InterfaceIndex -ne $idx).Count -gt 0){throw 'Test destination already has an explicit route'}
@@ -78,17 +86,23 @@ finally {
         if($now.Count -eq 1){& $ctl delete $guid | Out-Host;Log "TAP_DELETE_EXIT=$LASTEXITCODE"}
         else{Log 'TAP_DELETE_SKIPPED ownership no longer verifiable'}
     }elseif($created){Log 'TAP_DELETE_SKIPPED created device ownership unverified'}
+    if($installAttempted){
+        # Installer transaction belongs only to this run (pre-existing products were refused).
+        $uninstall=if($product){$product}else{'"'+$msi+'"'}
+        $p=Start-Process msiexec.exe -ArgumentList @('/x',$uninstall,'/qn','/norestart',('/L*v "'+(Join-Path $root 'TAP-MSI-UNINSTALL.log')+'"')) -Wait -PassThru
+        Log "MSI_UNINSTALL_EXIT=$($p.ExitCode)"
+        if($p.ExitCode -notin @(0,1605)){if(!$fail){$fail="MSI uninstall failed: $($p.ExitCode)"}}
+    }
     for($i=0;$i -lt 20;$i++){
         $after=Snapshot
         if((Same $before.routes $after.routes) -and (Same $before.dns $after.dns) -and (Same $before.pnp $after.pnp) -and (Same $before.interfaces $after.interfaces)){break};Start-Sleep -Seconds 1
     }
     $r=Same $before.routes $after.routes;$d=Same $before.dns $after.dns;$p=Same $before.pnp $after.pnp;$n=Same $before.interfaces $after.interfaces
     Log "RESTORE_ROUTES=$r DNS=$d PNP=$p INTERFACES=$n"
-    # Remove only a newly staged driver matching this INF; never /force or /uninstall.
-    if($stageInf -and $p){
-        $hash=(Get-FileHash $stageInf -Algorithm SHA256).Hash
-        $driverNew=@(Get-WindowsDriver -Online | Where-Object {$driverBefore -notcontains $_.Driver -and $_.OriginalFileName -and (Test-Path $_.OriginalFileName) -and (Get-FileHash $_.OriginalFileName -Algorithm SHA256).Hash -eq $hash})
-        if($driverNew.Count -eq 1){& pnputil.exe /delete-driver $driverNew[0].Driver | Out-Host;Log "OWN_DRIVER_UNSTAGE_EXIT=$LASTEXITCODE"}else{Log "DRIVER_UNSTAGE_MATCHES=$($driverNew.Count)"}
+    # If the MSI retained its own package, remove only that exact newly installed OEM package without force.
+    if($ownDriverName -and $p -and $driverBefore -notcontains $ownDriverName){
+        $remain=@(Get-WindowsDriver -Online | Where-Object Driver -eq $ownDriverName)
+        if($remain.Count -eq 1 -and $remain[0].OriginalFileName -eq $stageInf){& pnputil.exe /delete-driver $ownDriverName | Out-Host;Log "OWN_DRIVER_UNSTAGE_EXIT=$LASTEXITCODE"}
     }
     $driverRestored=Same ($driverBefore|Sort-Object) (@(Get-WindowsDriver -Online|Select-Object -ExpandProperty Driver)|Sort-Object)
     Log "DRIVER_STORE_RESTORED=$driverRestored"
