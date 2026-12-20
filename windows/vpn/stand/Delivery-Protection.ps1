@@ -9,6 +9,7 @@ try {
  $mp=Get-MpPreference
  Get-MpComputerStatus | Select AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,IsTamperProtected,AntivirusSignatureVersion | ConvertTo-Json
  $mp | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection | ConvertTo-Json -Depth 4
+ try{Update-MpSignature -ErrorAction Stop;Write-Host 'SIGNATURE_UPDATE OK'}catch{Write-Host "SIGNATURE_UPDATE FAILED $($_.Exception.Message); only still-current verified signatures are acceptable"}
  # ONLY strengthen protection on the disposable hosted VM, never on a real user's PC.
  foreach($property in @('ExclusionPath','ExclusionExtension','ExclusionProcess','ExclusionIpAddress')){
    $values=@($mp.$property | Where-Object {$_})
@@ -27,7 +28,7 @@ try {
    }catch{Write-Host "PROTECTION_POLL $i STATUS_RPC_FAILURE $($_.Exception.Message)"}
  }
  if(!$m -or !$p){throw 'Defender status not available after enabling protective settings'}
- try{Update-MpSignature -ErrorAction Stop;Write-Host 'SIGNATURE_UPDATE OK'}catch{Write-Host "SIGNATURE_UPDATE FAILED $($_.Exception.Message); only still-current verified signatures are acceptable"}
+ Start-Sleep -Seconds 10
  $m=Get-MpComputerStatus -ErrorAction Stop
  $p=Get-MpPreference -ErrorAction Stop
  $m | Select AntivirusEnabled,AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled,IsTamperProtected,AMRunningMode,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AntivirusSignatureAge | ConvertTo-Json | Set-Content (Join-Path $out 'defender-status.json')
