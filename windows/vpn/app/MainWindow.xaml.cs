@@ -711,7 +711,9 @@ public partial class MainWindow : Window
         var proof=journal.Any(x=>x.Contains("EXAMPLE_WINTUN_CONFIRMED") && x.Contains("body_bytes=1265")) && journal.Any(x=>x.Contains("EXAMPLE_PATH MATCH")) &&
             journal.Any(x=>x.Contains("EXAMPLE_PEER ") && x.Contains("scope_confirmed=True"));
         var recovery=tun?.Record;
-        bool passed=state==Phase.Connected && proof;
+        bool topology=journal.Any(x=>x.Contains(direct?"TUN B · напрямую":"TUN A · VLESS через loopback"));
+        AddLog("AB_TOPOLOGY "+(topology?"MATCH":"UNKNOWN"));
+        bool passed=state==Phase.Connected && proof && topology;
         AddLog($"AB_UI {state} proof={proof} status={Status.Text}");
         try {
             if(Connection.Active)await StopFromUi();
@@ -730,6 +732,7 @@ public partial class MainWindow : Window
             File.WriteAllLines(report,journal,Encoding.UTF8);
             if(!clean||!ordinary)throw new InvalidOperationException("UI fixture cleanup or ordinary HTTPS missing");
         }
+        if(!topology)throw new InvalidOperationException("Topology not reached; preflight/fixture failure, no valid A/B comparison");
         return passed;
     }
 #endif

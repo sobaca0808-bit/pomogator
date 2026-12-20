@@ -21,6 +21,7 @@ internal static class TunAbFixture
     internal const string Target="198.51.100.10";
     internal static bool Active => Environment.GetEnvironmentVariable("PMT_AB_FIXTURE")=="1";
     internal static bool Direct {get;set;}
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<string> errors=new();
     private const string RootVariable="PMT_AB_ROOT", PinVariable="PMT_AB_PIN";
     internal static bool Validate(X509Certificate? cert,SslPolicyErrors errors)
     {
@@ -94,7 +95,10 @@ internal static class TunAbFixture
             request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyEncipherment,true));
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection{new Oid("1.3.6.1.5.5.7.3.1")},false));
             using var unsigned=request.Create(ca,DateTimeOffset.UtcNow.AddMinutes(-3),DateTimeOffset.UtcNow.AddMinutes(40),RandomNumberGenerator.GetBytes(16));
-            using var httpsCert=unsigned.CopyWithPrivateKey(key);
+            using var leaf=unsigned.CopyWithPrivateKey(key);
+            // Schannel needs a usable Windows key handle. NativeTunTests uses
+            // a PFX round-trip with the user key set, without trusting the CA globally.
+            using var httpsCert=new X509Certificate2(leaf.Export(X509ContentType.Pfx),(string?)null,X509KeyStorageFlags.UserKeySet);
             using var upstreamKey=RSA.Create(2048);
             var upstreamRequest=new CertificateRequest("CN=vless-fixture.test",upstreamKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
             var upstreamSan=new SubjectAlternativeNameBuilder();upstreamSan.AddDnsName("vless-fixture.test");
@@ -115,6 +119,19 @@ internal static class TunAbFixture
             using var dns=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
             int dnsPort=((IPEndPoint)dns.Client.LocalEndPoint!).Port;
             var web=ServeHttps(http,httpsCert,timeout.Token);
+            // Isolate server TLS before testing either TUN topology.
+            using(var local=new TcpClient())
+            {
+                await local.ConnectAsync(IPAddress.Loopback,httpPort,timeout.Token);
+                await using var ssl=new SslStream(local.GetStream(),false,(_,c,_,e)=>Validate(c,e));
+                using var shortTime=CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                shortTime.CancelAfter(TimeSpan.FromSeconds(8));
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{TargetHost="example.com"},shortTime.Token);
+                await ssl.WriteAsync(Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"),shortTime.Token);
+                var buf=new byte[4096]; int n=await ssl.ReadAsync(buf,shortTime.Token);
+                if(n==0||!Encoding.ASCII.GetString(buf,0,n).StartsWith("HTTP/1.1 200 OK"))throw new InvalidOperationException("Fixture direct TLS/HTTP self-check failed");
+            }
+            Note("PASS TLS fixture direct loopback self-check, name/chain and HTTP response");
             var dnsTask=ServeDns(dns,dnsAnswers,timeout.Token);
             int upstreamPort=Xray.FreePort(), ready;
             do{ready=Xray.FreePort();}while(ready==upstreamPort);
@@ -148,11 +165,13 @@ internal static class TunAbFixture
             Note("Decision="+(b?(a?"CANDIDATE_ONLY_A_ALSO_PASS":"B_PASS_A_FAIL_CHECK_COMPARABILITY"):"NO_PACKAGE"));
             timeout.Cancel();
             await Task.WhenAll(web,dnsTask);
+            foreach(var error in errors.Take(12))Note("FIXTURE_SERVER "+error);
             return b?0:3;
         }
         catch(Exception error)
         {
             Note("BLOCKER "+error.GetType().Name+" · "+error.Message);
+            foreach(var detail in errors.Take(12))Note("FIXTURE_SERVER "+detail);
             return 2;
         }
         finally
@@ -205,7 +224,7 @@ internal static class TunAbFixture
                 await ssl.WriteAsync(response,shortTime.Token);
                 await ssl.WriteAsync(body,shortTime.Token);
                 await ssl.FlushAsync(shortTime.Token);
-            }catch(Exception){}
+            }catch(Exception error){errors.Enqueue(error.GetType().Name+" 0x"+error.HResult.ToString("X8"));}
         }
     }
     private static async Task ServeDns(UdpClient socket,Dictionary<string,IPAddress> answers,CancellationToken token)
