@@ -9,6 +9,68 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
     private readonly Dictionary<int,List<string>> flows = new();
     private string? detail;
     private int? exitCode;
+    private readonly object startupLock = new();
+    private string? firstError, firstSource, genericFailure;
+    private string helperPhase = "helper-entry", processPhase = "not-started";
+    private int pid, stdout, stderr;
+    private bool stdoutEof, stderrEof;
+    private string? helperFailure;
+
+    internal void HelperStage(string stage) { lock(startupLock) helperPhase=stage; }
+    internal void ProcessStage(string stage,int processId) { lock(startupLock) { processPhase=stage; pid=processId; } }
+    internal void HelperError(Exception error)
+    {
+        lock(startupLock)
+            helperFailure=error.GetType().Name+" 0x"+error.HResult.ToString("X8")+
+                (error is System.ComponentModel.Win32Exception win ? " Win32="+win.NativeErrorCode : "");
+    }
+
+    // The pipes already exist. Never copy raw lines into a journal, even on a crash.
+    internal void ReadStream(string source,string? line)
+    {
+        lock(startupLock)
+        {
+            if (line == null)
+            {
+                if(source=="stdout")stdoutEof=true;
+                else if(source=="stderr")stderrEof=true;
+                return;
+            }
+            if(source=="stdout")stdout++;
+            else if(source=="stderr")stderr++;
+            bool Has(string value)=>line.Contains(value,StringComparison.OrdinalIgnoreCase);
+            var reason = Has("invalid memory address or nil pointer dereference") ? "Go runtime: nil pointer dereference" :
+                Has("unexpected signal during runtime execution") ? "Go runtime: unexpected signal" :
+                Has("concurrent map writes") ? "Go runtime: concurrent map writes" :
+                Has("send on closed channel") ? "Go runtime: send on closed channel" :
+                Has("index out of range") ? "Go runtime: index out of range" :
+                Has("0xc0000005") && (Has("exception")||Has("signal")) ? "Windows exception 0xC0000005" :
+                Has("address already in use") || Has("Only one usage of each socket address") ? "socket address already in use" :
+                Has("access is denied") || Has("permission denied") ? "access denied" :
+                Has("invalid TUN peer endpoint") || Has("invalid TUN transport protocol") ? "invalid TUN peer/transport" :
+                Has("invalid TUN uplink interface index") || Has("TUN uplink interface unavailable") ? "TUN uplink interface unavailable" :
+                Has("invalid TUN uplink source address") || Has("TUN source IPv4 is not preferred on the uplink") ? "invalid TUN source IPv4" :
+                Has("FwpmFilterAdd") || Has("unable to block") ? "WFP filter installation failed" :
+                Has("unable to set routes") ? "route installation failed" :
+                Has("unable to set ips") ? "IPv4 assignment failed" :
+                Has("unable to set DNS") ? "DNS assignment failed" :
+                Has("unable to set metric and MTU") ? "metric/MTU assignment failed" :
+                Has("unable to create") && Has("Wintun") ? "Wintun creation failed" :
+                null;
+            if(reason!=null && firstError==null){firstError=reason;firstSource=source;}
+            if(genericFailure==null && (Has("panic:") || Has("fatal error:") || Has("failed to start") || Has("[Error]")))
+                genericFailure=source+" · generic failure marker; unclassified body omitted";
+        }
+        Read(line);
+    }
+    internal string StartupReport
+    {
+        get { lock(startupLock) return
+            $"B_STARTUP helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
+            $"stdout_lines={stdout} stdout_eof={stdoutEof} stderr_lines={stderr} stderr_eof={stderrEof} "+
+            $"first_error={firstError??"UNKNOWN"} source={firstSource??"UNKNOWN"} "+
+            $"marker={genericFailure??"none"} helper_error={helperFailure??"none"}"; }
+    }
     private int started;
     internal bool Started => Volatile.Read(ref started) != 0;
     private static readonly string[] Labels = [

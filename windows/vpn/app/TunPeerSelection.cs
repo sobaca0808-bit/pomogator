@@ -44,7 +44,11 @@ internal static class TunPeerSelection
                 temporary = await Xray.StartWithPortsAsync(executable, () =>
                 {
                     var port = Xray.FreePort();
-                    return (TunConfig.PreflightEngine(address, source, uplink, profile, port), port, Array.Empty<int>());
+                    var config=TunConfig.PreflightEngine(address, source, uplink, profile, port);
+#if TUN_AB_UI
+                    if(TunAbFixture.Active) config=TunAbFixture.Adapt(config);
+#endif
+                    return (config, port, Array.Empty<int>());
                 }, deadline, WindowsLifetime.Attach, WindowsLifetime.OwnsLoopback,
                     startupExit: code => log($"До TUN контрольный Xray завершился с кодом {code}."));
                 log("До TUN процесс Xray запущен и владеет локальным HTTP-входом.");

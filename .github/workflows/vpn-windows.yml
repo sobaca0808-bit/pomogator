@@ -1,7 +1,7 @@
-name: 0.4.8 · Example HTTPS isolated diagnostic
+name: 0.4.8 B clean rebuild from known working example-control
 on:
   push:
-    branches: [test/048-example-control]
+    branches: [test/048-b-from-example-control]
 permissions:
   contents: read
   actions: read
@@ -9,83 +9,142 @@ jobs:
   verify:
     runs-on: windows-latest
     timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, fault]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 8.0.428
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49759924178
-          name: PomogatorVpn-0.4.8-4af6016-diagnostic-win-x64
-          path: base-kit
-      - name: Verify the original binaries
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $pins=@{
-            'xray-tun.exe'='7f291e3b48dd055dfc9ed6e5497d4cf617d529bcb6fc54bf329f648281d87ed3'
-            'wintun.dll'='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
-            'PomogatorVpn.exe'='8f9cc13cdba2c128c28389db7b3f5e26a30cefba33b37b824f0e41ab4457d4a1'
-            'PomogatorVpn.dll'='cb201970732b3e1aac4c8931333c1d24a31de4bc0b379fe43159a3a5b3ca79d4'
-            'Core.dll'='36bec2338fb526bacd82accc9089efb8b88e8d70216b1497826e0734cfddb252'
-            'xray.exe'='1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
-          }
-          foreach($k in $pins.Keys){
-            $hash=(Get-FileHash "base-kit/$k" -Algorithm SHA256).Hash.ToLowerInvariant()
-            if($hash -ne $pins[$k]){throw "Base hash mismatch: $k $hash"}
-            Write-Host "ORIGINAL $k $hash"
-          }
-      - name: Compile diagnostic assembly and run tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -o diag-build
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-offline.txt
-      - name: Verify actual Wintun packet proof on isolated fixture
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List
-          $env:POMOGATOR_TEST_EXAMPLE_CAPTURE='1'
-          $env:POMOGATOR_TEST_TUN_XRAY=(Resolve-Path base-kit/xray-tun.exe).Path
-          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-wintun.txt
-      - name: Package separately with unchanged core and runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          Copy-Item base-kit package -Recurse
-          Copy-Item diag-build/PomogatorVpn.dll package/PomogatorVpn.dll -Force
-          foreach($file in Get-ChildItem base-kit -File -Recurse){
-            $rel=[IO.Path]::GetRelativePath((Resolve-Path base-kit).Path,$file.FullName)
-            if($rel -eq 'PomogatorVpn.dll'){continue}
-            if((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "package/$rel").Hash){throw "Unexpected change: $rel"}
-          }
-          Rename-Item package/build-info.json BASE-4af6016-build-info.json
-          Rename-Item package/SHA256SUMS.txt BASE-4af6016-SHA256SUMS.txt
-          Rename-Item package/TEST-RESULTS.txt BASE-4af6016-TEST-RESULTS.txt
-          Copy-Item windows/vpn/EXAMPLE-CONTROL-RU.txt package/
-          Copy-Item tests-offline.txt,tests-wintun.txt package/
-          @{version='0.4.8'; variant='example-control'; base='4af6016af241c89ae12ca1e2a29bc5e6d3aad202'; commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; binaries=@(Get-ChildItem package -File -Include *.exe,*.dll -Recurse|ForEach-Object{@{name=$_.Name;sha256=(Get-FileHash $_.FullName).Hash}})} | ConvertTo-Json -Depth 4 | Set-Content package/build-info.json -Encoding utf8
-          $root=(Resolve-Path package).Path
-          Get-ChildItem package -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $([IO.Path]::GetRelativePath($root,$_.FullName))" } | Set-Content package/SHA256SUMS.txt -Encoding utf8
-          New-Item delivery -ItemType Directory
-          Compress-Archive -Path package/* -DestinationPath delivery/PomogatorVpn-0.4.8-example-control-win-x64.zip
-          $hash=(Get-FileHash delivery/PomogatorVpn-0.4.8-example-control-win-x64.zip).Hash.ToLowerInvariant()
-          "$hash  PomogatorVpn-0.4.8-example-control-win-x64.zip" | Tee-Object -FilePath delivery/SHA256.txt
-      - uses: actions/upload-artifact@v4
-        with:
+          run-id: 50544692818
           name: PomogatorVpn-0.4.8-example-control-win-x64
-          path: delivery/
-          if-no-files-found: error
+          path: working-base
+      - name: Verify the actually previously downloadable baseline and build test-only WPF fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          python windows/vpn/stand/Build-B-From-Example.py --extract-base
+          dotnet run --project windows/vpn/tests/Tests.csproj -c Release | Tee-Object -FilePath tests-offline.txt
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
+          Copy-Item base-kit ui-kit -Recurse
+          Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
+      - name: Verify B HTTPS through Wintun and exact rollback
+        shell: pwsh
+        env:
+          PMT_TEST_SCENARIO: ${{ matrix.scenario }}
+        run: '& windows/vpn/stand/B-Rollback.ps1 -Scenario $env:PMT_TEST_SCENARIO'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: example-control-test-logs
-          path: tests-*.txt
-          if-no-files-found: ignore
+          name: clean-B-${{ matrix.scenario }}-evidence
+          path: |
+            tests-offline.txt
+            ab-results/NETWORK-ROLLBACK.txt
+            ab-results/B.txt
+            ab-results/AB-summary.txt
+          if-no-files-found: warn
+  package-and-delivery-test:
+    needs: verify
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50544692818
+          name: PomogatorVpn-0.4.8-example-control-win-x64
+          path: working-base
+      - uses: actions/download-artifact@v4
+        with:
+          name: clean-B-normal-evidence
+          path: proofs/normal
+      - uses: actions/download-artifact@v4
+        with:
+          name: clean-B-fault-evidence
+          path: proofs/fault
+      - name: Compile fresh production DLLs from the working source baseline plus verified B edits
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $changes=@(git diff --name-only 1f11513743ea5a3dc3054ac33029c0ac6b880f20 HEAD -- windows/vpn/app windows/vpn/core windows/vpn/native windows/vpn/scripts windows/vpn/probe)
+          if($changes.Count){throw "Unexpected production changes vs accepted B source: $changes"}
+          foreach($case in @('normal','fault')) {
+            $r=@(Get-ChildItem proofs/$case -Recurse -Filter NETWORK-ROLLBACK.txt)
+            if($r.Count -ne 1 -or !(Select-String -Quiet -LiteralPath $r[0].FullName -Pattern 'ACCEPTED=True$')){throw "Missing B proof: $case"}
+          }
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -t:Rebuild -c Release -p:TunAbUiFixture=false -o candidate-build
+      - name: Preserve exact corresponding Xray source separately
+        shell: pwsh
+        run: python windows/vpn/stand/Build-B-From-Example.py --source-only
+      - uses: actions/upload-artifact@v7
+        id: source
+        with:
+          path: runtime-stage/XRAY-TUN-SOURCE.zip
+          archive: false
+          retention-days: 90
+      - name: Build standard ZIP from known working baseline, with freshly compiled B DLLs
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          SOURCE_ARTIFACT_URL: ${{ steps.source.outputs.artifact-url }}
+        run: python windows/vpn/stand/Build-B-From-Example.py
+      - name: Require actual Defender protection without exclusions
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
+      - name: Scan newly built ZIP and entire expanded runtime
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ComponentDefender.ps1 -Stage runtime
+      - name: Staged diagnostic ZIP (not release); exact bytes for protected Chrome
+        uses: actions/upload-artifact@v7
+        id: runtime
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.8-B-from-example-control-win-x64.zip
+          archive: false
+          retention-days: 30
+      - name: Test real Chrome download, no safety override
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: ${{ steps.runtime.outputs.artifact-id }}
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install websocket-client==1.8.0
+          if($LASTEXITCODE -ne 0){throw 'WebSocket client unavailable'}
+          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+          if($LASTEXITCODE -ne 0){throw 'Chrome did not complete without a warning; stop'}
+      - name: Actual Explorer extraction of downloaded ZIP
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Extract
+      - name: Ordinary shell launch, read-only observation of any warning
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch.ps1 -Mode Launch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clean-B-delivery-evidence
+          path: |
+            delivery-report/
+            runtime-stage/SHA256.txt
+          if-no-files-found: warn

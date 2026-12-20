@@ -27,6 +27,17 @@ public partial class App : Application
         var window = new MainWindow { StartInTray = e.Args.Contains("--tray", StringComparer.OrdinalIgnoreCase) };
         MainWindow = window;
         window.Show();
+#if TUN_AB_UI
+        if(e.Args.Length==2&&e.Args[0]=="--ab-ui")
+        {
+            ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            // Loaded has installed the real WPF window and tray. No model-only test.
+            await window.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var code=await TunAbFixture.Run(window,e.Args[1]);
+            window.Close();
+            Shutdown(code);
+        }
+#endif
     }
 
     protected override void OnExit(ExitEventArgs e)

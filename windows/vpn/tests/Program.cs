@@ -13,6 +13,29 @@ const string Base = "vless://" + Id + "@server.example:443";
 const string RealityKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 int passed = 0;
 Test("PktMon tuple, ACK boundary, drop and reset direction", PacketTests.Verify);
+Test("Direct VLESS changes only vpn outbound, keeping all TUN routes, filters, DNS and control rules", () => {
+    var id=Guid.NewGuid();var peer=IPAddress.Parse("203.0.113.71");var source=IPAddress.Parse("192.0.2.31");
+    var profile=Profiles.Parse(Base+"?security=tls&sni=server.example");
+    var control=new TunControlEndpoint(34003,"fixture","fixture","1.1.1.1",443);
+    var a=System.Text.Json.Nodes.JsonNode.Parse(TunConfig.Engine(id,peer,source,"Fixture uplink",profile,34001,34002,control,TunConfig.Link(34004,Guid.NewGuid())))!;
+    var b=System.Text.Json.Nodes.JsonNode.Parse(TunConfig.Engine(id,peer,source,"Fixture uplink",profile,34001,34002,control))!;
+    Assert(a["outbounds"]![0]!["settings"]!["vnext"]![0]!["address"]!.GetValue<string>()=="127.0.0.1");
+    var outbound=b["outbounds"]![0]!;
+    Assert(outbound["protocol"]!.GetValue<string>()=="vless" && outbound["settings"]!["vnext"]![0]!["address"]!.GetValue<string>()==peer.ToString());
+    Assert(outbound["sendThrough"]!.GetValue<string>()==source.ToString() &&
+        outbound["streamSettings"]!["sockopt"]!["interface"]!.GetValue<string>()=="Fixture uplink");
+    a["outbounds"]![0]=outbound.DeepClone();
+    Assert(System.Text.Json.Nodes.JsonNode.DeepEquals(a,b));
+});
+Test("Peer proof needs established socket on expected source, route outside Wintun, no contrary source", () => {
+    var good=PeerTcp.Seen|PeerTcp.Established|PeerTcp.ExpectedSource;
+    Assert(TunExampleProbe.PeerConfirmed(good,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good|PeerTcp.TunSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good|PeerTcp.OtherSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(good,18,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(PeerTcp.Seen|PeerTcp.ExpectedSource,7,7,18));
+    Assert(!TunExampleProbe.PeerConfirmed(PeerTcp.None,7,7,18));
+});
 Test("Example gate requires TLS, route, exact Wintun packet evidence, cleanup and single connection", () => {
     Assert(TunExampleProbe.Accepted(true,true,true,true,true));
     for(int i=0;i<5;i++){
@@ -158,6 +181,26 @@ Test("Foreign proxy during refresh is preserved", () => {
     Throws(() => ProxyControl.TryApply(target, change, () => target.State = foreign, _ => {}));
     Assert(ProxyControl.Restore(target, change) == RestoreResult.ChangedElsewhere && target.Read() == foreign);
 });
+Test("Startup diagnostic preserves the first classified error, source, phase and EOF; omits raw secrets", () => {
+    var diagnostic = new TunEngineDiagnostic();
+    diagnostic.HelperStage("tun-readiness");
+    diagnostic.ProcessStage("local-listener-ready", 123);
+    diagnostic.ReadStream("stdout","warning token=secret-test");
+    diagnostic.ReadStream("stderr","panic: runtime error: invalid memory address or nil pointer dereference secret-test");
+    diagnostic.ReadStream("stderr","access is denied secret-test");
+    diagnostic.ReadStream("stdout",null);
+    diagnostic.ReadStream("stderr",null);
+    diagnostic.Exited(-1);
+    var report=diagnostic.StartupReport;
+    Assert(report.Contains("first_error=Go runtime: nil pointer dereference source=stderr") &&
+        report.Contains("helper=tun-readiness process=local-listener-ready xray_pid=123 exit=-1") &&
+        report.Contains("stdout_lines=1 stdout_eof=True stderr_lines=2 stderr_eof=True") &&
+        !report.Contains("secret-test") && !report.Contains("first_error=access denied"));
+    var unknown=new TunEngineDiagnostic();
+    unknown.ReadStream("stderr","fatal error: secret-test");
+    Assert(unknown.StartupReport.Contains("first_error=UNKNOWN") && !unknown.StartupReport.Contains("secret-test"));
+});
+
 Test("Stage markers do not expose arbitrary Xray output", () => {
     var diagnostic = new TunEngineDiagnostic();
     diagnostic.Read("PMT_STAGE filters DENIED");
@@ -780,6 +823,23 @@ Test("TUN detects overlay and UBoost, while PPPoE is a valid uplink", () => {
     Assert(TunWindows.MatchesBaseline(before, before with { PublicRoute = 9 })); // Older DPAPI records omit PublicRoute.
     Assert(!TunWindows.MatchesBaseline(before with { PublicRoute = 9 }, before with { PublicRoute = 42 }));
     Assert(!TunWindows.MatchesBaseline(before, before with { InternetRoute = 42 }));
+});
+Test("Session PnP identity is exact and current GUID binding is required", () => {
+    var guid=Guid.NewGuid();
+    const string own=@"SWD\WINTUN\{01234567-89ab-cdef-0123-456789abcdef}";
+    const string other=@"SWD\WINTUN\{01234567-89ab-cdef-0123-456789abcdee}";
+    Assert(TunWindows.SameInstance(own, own.ToLowerInvariant()));
+    Assert(!TunWindows.SameInstance(own, other));
+    Assert(!TunWindows.IsWintunInstance(@"SWD\WINTUN\*"));
+    Assert(!TunWindows.IsWintunInstance(@"SWD\WINTUN\..\X"));
+    Assert(!TunWindows.IsWintunInstance(@"USB\WINTUN\X"));
+    Assert(TunWindows.OwnershipMatches(guid,"own",own,true,"own",own,guid));
+    Assert(TunWindows.OwnershipMatches(guid,"own",own,false,null,null,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,false,null,null,null));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"own",other,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"alien",own,guid));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",own,true,"own",own,Guid.NewGuid()));
+    Assert(!TunWindows.OwnershipMatches(guid,"own",null,true,"own",own,guid));
 });
 Test("Crash recovery rejects a foreign route gateway, metric or destination", () => {
     var planned = new HashSet<string> { "198.51.100.53/32" };
