@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.9 · прямой VLESS · gVisor TCP";
+        Title = "ПОМОГАТОР VPN 0.4.9 · прямой VLESS · Windows TCP NAT";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;

@@ -6,7 +6,7 @@ $start=[DateTime]::Parse((Get-Content (Join-Path $out 'protected-start.txt') -Ra
 $zip=Join-Path $root 'candidate/PomogatorVpn-0.4.8-B-rollback-win-x64.zip'
 $expanded=Join-Path $root 'candidate-expanded'
 $sha='9528bd2d0a456b00834f6ccfae95557ff669aa12636ed0c7f6763366b76e838c'
-if($Stage -eq 'runtime') { $package=Get-Content (Join-Path $out 'runtime-package.json') -Raw | ConvertFrom-Json; $zip=Join-Path $root 'runtime-stage/PomogatorVpn-0.4.9-win-x64.zip'; $expanded=Join-Path $root 'runtime-expanded'; $sha=$package.sha256 }
+if($Stage -eq 'runtime') { $package=Get-Content (Join-Path $out 'runtime-package.json') -Raw | ConvertFrom-Json; $zip=Join-Path $root 'runtime-stage/PomogatorVpn-0.4.9-SystemTCP-win-x64.zip'; $expanded=Join-Path $root 'runtime-expanded'; $sha=$package.sha256 }
 Start-Transcript -Path (Join-Path $out "defender-$Stage-full.log") -Force
 function Gate {
  $m=Get-MpComputerStatus;$p=Get-MpPreference

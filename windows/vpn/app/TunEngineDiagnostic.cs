@@ -39,7 +39,10 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
             if(source=="stdout")stdout++;
             else if(source=="stderr")stderr++;
             bool Has(string value)=>line.Contains(value,StringComparison.OrdinalIgnoreCase);
-            var reason = Has("invalid memory address or nil pointer dereference") ? "Go runtime: nil pointer dereference" :
+            var reason = Has("PMT_SYSTEM_TCP_PEER_ROUTE_UNKNOWN") ? "Windows TCP NAT: synthetic peer route not confirmed" :
+                Has("PMT_SYSTEM_TCP_LISTENER_FAILED") ? "Windows TCP NAT: local listener failed" :
+                Has("PMT_SYSTEM_TCP_ADDRESS_NOT_READY") ? "Windows TCP NAT: owned adapter address not ready" :
+                Has("invalid memory address or nil pointer dereference") ? "Go runtime: nil pointer dereference" :
                 Has("unexpected signal during runtime execution") ? "Go runtime: unexpected signal" :
                 Has("concurrent map writes") ? "Go runtime: concurrent map writes" :
                 Has("send on closed channel") ? "Go runtime: send on closed channel" :
@@ -66,13 +69,13 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
     internal string StartupReport
     {
         get { lock(startupLock) return
-            $"B_STARTUP tcp_stack={ (GVisor ? "gvisor" : "UNKNOWN") } helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
+            $"B_STARTUP tcp_stack={ (WindowsSystem ? "windows-system" : "UNKNOWN") } helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
             $"stdout_lines={stdout} stdout_eof={stdoutEof} stderr_lines={stderr} stderr_eof={stderrEof} "+
             $"first_error={firstError??"UNKNOWN"} source={firstSource??"UNKNOWN"} "+
             $"marker={genericFailure??"none"} helper_error={helperFailure??"none"}"; }
     }
-    private int started, gvisor;
-    internal bool GVisor => Volatile.Read(ref gvisor) != 0;
+    private int started, windowsSystem;
+    internal bool WindowsSystem => Volatile.Read(ref windowsSystem) != 0;
     internal bool Started => Volatile.Read(ref started) != 0;
     private static readonly string[] Labels = [
         "маршрут контрольной пробы выбрал VLESS", "маршрут контрольной пробы отклонён",
@@ -106,13 +109,13 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
 
     internal void Read(string line)
     {
-        if (line == "PMT_TCP_STACK gvisor") { Interlocked.Exchange(ref gvisor, 1); return; }
+        if (line == "PMT_TCP_STACK windows-system") { Interlocked.Exchange(ref windowsSystem, 1); return; }
         if (line.StartsWith("PMT_FLOW ", StringComparison.Ordinal))
         {
             var f=line.Split(' ');
             if(f.Length!=3 || !ushort.TryParse(f[1],out var n) || n==0 ||
                 f[2] is not ("dispatch" or "dispatch-up" or "dispatch-down" or "stack-write-error" or
-                    "win-ack-first" or "tun-submitted" or "tun-repeat" or "tun-closed" or "tun-ring-full" or "tun-alloc-failed" or "win-data" or "win-syn" or "win-fin" or "win-rst" or "tun-data" or "tun-syn" or "tun-fin" or "tun-rst")) return;
+                    "system-accept" or "win-ack-first" or "tun-submitted" or "tun-repeat" or "tun-closed" or "tun-ring-full" or "tun-alloc-failed" or "win-data" or "win-syn" or "win-fin" or "win-rst" or "tun-data" or "tun-syn" or "tun-fin" or "tun-rst")) return;
             lock(flows)
             {
                 if(!flows.TryGetValue(n,out var list))
