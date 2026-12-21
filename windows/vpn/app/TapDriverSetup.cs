@@ -21,7 +21,7 @@ internal static class TapDriverSetup
     internal enum State { Ready, Missing, ExistingUnverified, Unknown }
     internal sealed record Status(State State, string Code);
 
-    // Check staged compatible INF, not whether an adapter is already present:
+    // Check staged compatible signed package, not whether an adapter is already present:
     // tapctl creates a new, session-owned device from a staged driver.
     internal static Status Inspect()
     {
@@ -34,16 +34,35 @@ internal static class TapDriverSetup
                 using var f = File.OpenRead(ToolPath);
                 verified = Hash(f).Equals(ToolSha,StringComparison.OrdinalIgnoreCase);
             }
-            bool anyTap = false, supported = false;
-            foreach (var path in Directory.EnumerateFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"INF"),"oem*.inf"))
+            // The signed 9.27.0 driver and catalog were independently
+            // attested on the 0.4.10 Windows stand. Check the actual staged
+            // bytes rather than guessing the localized published-INF syntax.
+            const string driverHash="581DCAACE05D5C1AC9512457FF50565ACA5D904D2C209BD3FC369CA4D4A0D2B1";
+            const string catalogHash="EE062E5EF2743CEAB10C64830E4CEFE52E35CC1ECE85947AC4E61DDD1C0B05F7";
+            bool anyTap=false, supported=false, incompatible=false;
+            bool Pinned(string name,string pin)
             {
-                var info = new FileInfo(path);
-                if (info.Length > 16*1024*1024) return new(State.Unknown,"TAP_INF_TOO_LARGE");
-                var inf = File.ReadAllText(path);
-                if (!Regex.IsMatch(inf,@"(?im)^\s*%[^%\r\n]+%\s*=\s*[^,\r\n]+,\s*(?:root\\)?tap0901\s*(?:;[^\r\n]*)?$")) continue;
-                anyTap = true;
-                if (Regex.IsMatch(inf,@"(?im)^\s*DriverVer\s*=\s*[^,\r\n]+,\s*9\.27\.0(?:\.0)?\s*(?:;[^\r\n]*)?$")) supported = true;
+                if(!File.Exists(name))return false;
+                using var f=File.OpenRead(name);
+                return Hash(f).Equals(pin,StringComparison.OrdinalIgnoreCase);
             }
+            var repository=Path.Combine(Environment.SystemDirectory,"DriverStore","FileRepository");
+            foreach(var dir in Directory.EnumerateDirectories(repository))
+            {
+                var driver=Path.Combine(dir,"tap0901.sys");
+                var catalog=Path.Combine(dir,"tap0901.cat");
+                if(!File.Exists(driver) && !File.Exists(catalog))continue;
+                anyTap=true;
+                if(Pinned(driver,driverHash) && Pinned(catalog,catalogHash))supported=true;
+                else incompatible=true;
+            }
+            var systemDriver=Path.Combine(Environment.SystemDirectory,"drivers","tap0901.sys");
+            if(File.Exists(systemDriver))
+            {
+                anyTap=true;
+                if(!Pinned(systemDriver,driverHash))incompatible=true;
+            }
+            supported &= !incompatible;
             if (verified && supported) return new(State.Ready,"TAP_READY_9_27_0");
             // Do not repair/update another installed OpenVPN product, tool or TAP
             // package. A different installation needs separate user action.
@@ -61,7 +80,7 @@ internal static class TapDriverSetup
                     }
             }
             if (tool || anyTap || existing)
-                return new(State.ExistingUnverified,!tool?"TAP_TOOL_MISSING_EXISTING_INSTALL":!verified?"TAP_TOOL_HASH_MISMATCH":"TAP_DRIVER_VERSION_UNCONFIRMED");
+                return new(State.ExistingUnverified,!tool?"TAP_TOOL_MISSING_EXISTING_INSTALL":!verified?"TAP_TOOL_HASH_MISMATCH":"TAP_DRIVER_PACKAGE_UNCONFIRMED");
             return new(State.Missing,"TAP_NOT_INSTALLED");
         }
         catch (Exception) { return new(State.Unknown,"TAP_INVENTORY_UNAVAILABLE"); }
