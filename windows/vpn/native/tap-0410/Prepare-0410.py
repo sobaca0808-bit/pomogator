@@ -17,15 +17,46 @@ change('func NewTun(options *Config) (Tun, error) {','''func NewTun(options *Con
     }
 ''')
 change('route.NextHop = netip.IPv4Unspecified()','route.NextHop = netip.IPv4Unspecified()\n\t\t\tif t.tap!=nil {route.NextHop=pmtTapGateway}')
-# Windows TAP requires a reachable gateway address on the interface before installing routes.
+# TAP requires a preferred local address and its connected route. Unlike the
+# Wintun path, never flush the interface's connected route before adding gateways.
 change('retryTimes++\n\tfor _, family :=','''retryTimes++
     if t.tap!=nil {
         ipif,e:=t.luid.IPInterface(windows.AF_INET)
         if e==nil {ipif.DadTransmits=0;ipif.NLMTU=t.options.MTU;e=ipif.Set()}
-        if e==nil {e=t.luid.SetIPAddressesForFamily(windows.AF_INET,addresses)}
-        if e!=nil {firstErr=errors.New("unable to set TAP ips before routes").Base(e);if e==windows.ERROR_NOT_FOUND {goto startOver};return firstErr}
+        if e==nil {
+            local:=netip.MustParseAddr("198.18.240.1")
+            row,lookup:=t.luid.IPAddress(local)
+            if lookup!=nil || row.DadState!=winipcfg.DadStatePreferred {
+                e=t.luid.SetIPAddressesForFamily(windows.AF_INET,addresses)
+                if e==nil {
+                    deadline:=time.Now().Add(10*time.Second)
+                    for {
+                        row,lookup=t.luid.IPAddress(local)
+                        if lookup==nil && row.DadState==winipcfg.DadStatePreferred {break}
+                        if time.Now().After(deadline) {e=windows.ERROR_NOT_FOUND;break}
+                        time.Sleep(100*time.Millisecond)
+                    }
+                }
+            }
+        }
+        if e!=nil {firstErr=errors.New("unable to set TAP ips before routes").Base(e);fmt.Fprintln(os.Stderr,"PMT_TAP_ADDRESS_NOT_READY");if e==windows.ERROR_NOT_FOUND {goto startOver};return firstErr}
     }
 \tfor _, family :=''')
+change('err = t.luid.SetRoutesForFamily(family, routesData)','''if t.tap!=nil && family==windows.AF_INET {
+                err=nil
+                for _, route:=range routesData {
+                    if !route.Destination.Addr().Is4() {continue}
+                    existing,lookup:=t.luid.Route(route.Destination,route.NextHop)
+                    if lookup==nil && existing.Metric==route.Metric {continue}
+                    err=t.luid.AddRoute(route.Destination,route.NextHop,route.Metric)
+                    if err!=nil {
+                        var errno syscall.Errno
+                        if go_errors.As(err,&errno) {fmt.Fprintf(os.Stderr,"PMT_TAP_ROUTE_ERROR code=%d bits=%d\\n",uint32(errno),route.Destination.Bits())} else {fmt.Fprintln(os.Stderr,"PMT_TAP_ROUTE_ERROR unclassified")}
+                        break
+                    }
+                }
+            } else {err = t.luid.SetRoutesForFamily(family, routesData)}''')
+change('err = t.luid.SetIPAddressesForFamily(family, addresses)','if t.tap!=nil && family==windows.AF_INET {err=nil} else {err = t.luid.SetIPAddressesForFamily(family, addresses)}')
 change('if t.adapter != nil {\n\t\tt.adapter.Close()','if t.tap != nil { _=t.tap.Close() }\n\tif t.adapter != nil {\n\t\tt.adapter.Close()')
 change('func (t *WindowsTun) WritePacket(header, payload []byte) error {','''func (t *WindowsTun) WritePacket(header, payload []byte) error {
     if t.tap!=nil {

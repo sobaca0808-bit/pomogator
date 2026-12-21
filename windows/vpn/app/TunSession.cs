@@ -491,7 +491,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 if (channel.IsConnected)
                 {
                     var message = launchingTun && engine == null && error is VpnError ?
-                        "Ядро Xray не завершило запуск Wintun. Подробности в отчёте." :
+                        "Ядро Xray не завершило запуск виртуального адаптера. Подробности в отчёте." :
                         error is VpnError ? error.Message : "Windows отклонила TUN. Код 0x" + error.HResult.ToString("X8") + ".";
                     await Send(channel, new TunReply(false, message, observation, diagnostic.Description + " " + diagnostic.Stages + " · " + diagnostic.StartupReport), boot.Token);
                 }

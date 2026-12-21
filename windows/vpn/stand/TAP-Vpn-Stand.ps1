@@ -92,6 +92,16 @@ finally {
         $remain=@(Get-WindowsDriver -Online | Where-Object Driver -eq $ownDriverName)
         if($remain.Count -eq 1 -and $remain[0].OriginalFileName -eq $stageInf){& pnputil.exe /delete-driver $ownDriverName | Out-Host;Log "OWN_DRIVER_UNSTAGE_EXIT=$LASTEXITCODE"}
     }
+    # The inner stand also created and closed a distinct Wintun fixture.
+    # Only unstage newly installed fixture packages when all PnP identities
+    # are back to baseline, without /force or touching pre-existing packages.
+    if($p -and $n){
+        $fixturePackages=@(Get-WindowsDriver -Online | Where-Object {
+            $driverBefore -notcontains $_.Driver -and $_.ProviderName -match 'WireGuard' -and
+            [IO.Path]::GetFileName($_.OriginalFileName) -ieq 'wintun.inf' -and $_.Driver -match '^oem\d+\.inf$'
+        })
+        foreach($fixture in $fixturePackages){& pnputil.exe /delete-driver $fixture.Driver | Out-Host;Log "FIXTURE_DRIVER_UNSTAGE_EXIT=$LASTEXITCODE"}
+    }
     $driverRestored=Same ($driverBefore|Sort-Object) (@(Get-WindowsDriver -Online|Select-Object -ExpandProperty Driver)|Sort-Object)
     Log "DRIVER_STORE_RESTORED=$driverRestored"
     $ordinary=$false;try{$web=Invoke-WebRequest 'https://example.com/' -TimeoutSec 15;$ordinary=$web.StatusCode -eq 200 -and $web.Content.Length -gt 0}catch{}

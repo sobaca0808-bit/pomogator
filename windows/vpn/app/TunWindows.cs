@@ -375,9 +375,13 @@ internal static class TunWindows
             if (state is PnpState.Unknown or PnpState.Absent)
                 return Refuse("pnp-state-unconfirmed");
             var adapter = Find(record);
-            if (adapter != null)
+            if (adapter != null && state != PnpState.Present) return Refuse("pnp-network-state-mismatch");
+            // A newly created TAP can acquire driver-default addresses and DNS
+            // before startup finishes. The saved per-session GUID + PnP + hardware
+            // identity already prove exclusive device ownership. Remove only that
+            // owned device; do not mutate global or foreign routes/DNS.
+            if (adapter != null && !record.UseTap)
             {
-                if (state != PnpState.Present) return Refuse("pnp-network-state-mismatch");
                 var props = adapter.GetIPProperties();
                 if (props.UnicastAddresses.Any(a => !a.Address.IsIPv6LinkLocal && a.Address.ToString() != TunConfig.Address &&
                         !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal)) ||
