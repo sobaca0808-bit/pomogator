@@ -77,18 +77,26 @@ internal static class TapDriverSetup
     private static async Task VerifyPublisher(string path)
     {
         // Use the OS Authenticode trust check, with no bypass, no custom trust root.
-        var script="$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:PMT_TAP_MSI; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\\.,'){exit 1}; exit 0";
+        var script="$ErrorActionPreference='Stop'; try { $s=Get-AuthenticodeSignature -LiteralPath $env:PMT_TAP_MSI; Write-Output ([string]$s.Status); if($s.Status -ne 'Valid'){exit 1}; if($s.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\\.,'){Write-Output 'PublisherMismatch';exit 2};exit 0 } catch {Write-Output 'TrustCheckError';exit 3}";
         var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe")){
-            UseShellExecute=false,CreateNoWindow=true
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
         };
         start.ArgumentList.Add("-NoProfile");start.ArgumentList.Add("-NonInteractive");
         start.ArgumentList.Add("-EncodedCommand");start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
         start.Environment["PMT_TAP_MSI"]=path;
         using var p=Process.Start(start)??throw new VpnError("TAP_MSI_SIGNATURE_CHECK_UNAVAILABLE");
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var output=p.StandardOutput.ReadToEndAsync(timeout.Token);
+        var errors=p.StandardError.ReadToEndAsync(timeout.Token);
         try {await p.WaitForExitAsync(timeout.Token);}
         catch(OperationCanceledException){if(!p.HasExited)p.Kill();throw new VpnError("TAP_MSI_SIGNATURE_CHECK_TIMEOUT");}
-        if(p.ExitCode!=0)throw new VpnError("TAP_MSI_SIGNATURE_INVALID_OR_UNVERIFIED");
+        var lines=(await output).Trim().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+        await errors;
+        if(p.ExitCode!=0)
+        {
+            var code=lines.FirstOrDefault(x=>x is "UnknownError" or "NotSigned" or "HashMismatch" or "NotTrusted" or "NotSupportedFileFormat" or "Incompatible" or "PublisherMismatch" or "TrustCheckError")??"UNKNOWN";
+            throw new VpnError("TAP_MSI_SIGNATURE_INVALID_OR_UNVERIFIED_"+code+"_EXIT_"+p.ExitCode);
+        }
     }
 
     internal static async Task<bool> EnsureAsync(Func<bool> consent,Action<string> log,CancellationToken token)
@@ -101,11 +109,16 @@ internal static class TapDriverSetup
         if(!consent()){log("TAP_SETUP USER_DECLINED");return false;}
         token.ThrowIfCancellationRequested();
         if(!File.Exists(MsiPath))throw new VpnError("TAP_MSI_MISSING · Распакуйте архив полностью, включая папку drivers.");
-        // Deny writes/deletion while checking and installing the pinned package.
+        // The Windows MSI trust provider needs unrestricted access while
+        // evaluating the signature. Verify the pinned bytes both before the
+        // trust check and again under a deny-write/delete lock for installation.
+        using(var initial=File.OpenRead(MsiPath))
+            if(!Hash(initial).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))
+                throw new VpnError("TAP_MSI_HASH_MISMATCH");
+        await VerifyPublisher(MsiPath);
         using var file=new FileStream(MsiPath,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(!Hash(file).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))
-            throw new VpnError("TAP_MSI_HASH_MISMATCH");
-        await VerifyPublisher(MsiPath);
+            throw new VpnError("TAP_MSI_HASH_MISMATCH_AFTER_SIGNATURE");
         log("TAP_SETUP MSI_SHA256_OK AUTHENTICODE_OPENVPN_VALID");
         token.ThrowIfCancellationRequested();
         status=await Task.Run(Inspect,token);
