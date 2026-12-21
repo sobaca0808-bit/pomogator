@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.10 · TAP / Wintun · VLESS";
+        Title = "ПОМОГАТОР VPN 0.4.11 · TAP / Wintun · VLESS";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -482,6 +482,23 @@ public partial class MainWindow : Window
                     throw new VpnError("Для этого режима нужна Windows 10 22H2 x64 или новее.");
                 if (TunWindows.OtherVpn() || SystemProxy.AnyInUse())
                     throw new VpnError("Обнаружен другой VPN, UBoost или активный системный прокси. Выберите локальный прокси или завершите другой клиент самостоятельно.");
+                if(UseWintun.IsChecked!=true)
+                {
+                    tunStage="проверка и подготовка драйвера TAP-Windows6";
+                    Detail.Text="Проверяем подписанный драйвер TAP-Windows6…";
+                    if(!await TapDriverSetup.EnsureAsync(()=>MessageBox.Show(this,
+                        "Драйвер TAP-Windows6 отсутствует. Установить официальный подписанный пакет OpenVPN 2.7.10 из комплекта? " +
+                        "Будут установлены TAP, необходимый tapctl и компонент OpenVPN с его службой. " +
+                        "Профили VPN и настройки защиты не меняются. Запрос Windows на права администратора обязателен. " +
+                        "При отказе туннель не запускается; Wintun остаётся резервом.",
+                        Title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes,AddLog,source.Token))
+                    {
+                        source.Cancel();
+                        source.Token.ThrowIfCancellationRequested();
+                    }
+                    if(TunWindows.OtherVpn() || SystemProxy.AnyInUse())
+                        throw new VpnError("После подготовки TAP обнаружено другое активное VPN-подключение или прокси. TUN не запущен.");
+                }
                 LogSecurityContext();
             }
 
@@ -1329,7 +1346,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.9", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.11", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();

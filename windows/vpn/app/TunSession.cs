@@ -283,7 +283,14 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 #if TUN_AB_UI
             if (TunAbFixture.Active) config = TunAbFixture.Adapt(config);
 #endif
-            // Arm the protected record before the owned process can create Wintun.
+            // The UI's consent and installation precede baseline capture. Check
+            // again here before arming device cleanup; no install from helper.
+            if(record.UseTap)
+            {
+                diagnostic.HelperStage("tap-preflight");
+                TapDriverSetup.RequireReady();
+            }
+            // Arm the protected record before the owned process can create the adapter.
             record = record with { DeviceLaunchAttempted = true };
             LocalData.Save(LocalData.TunRecovery, record);
             launchedByWorker = true;
@@ -490,7 +497,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
             {
                 if (channel.IsConnected)
                 {
-                    var message = launchingTun && engine == null && error is VpnError ?
+                    var message = launchingTun && engine == null && error is VpnError && record?.UseTap != true ?
                         "Ядро Xray не завершило запуск виртуального адаптера. Подробности в отчёте." :
                         error is VpnError ? error.Message : "Windows отклонила TUN. Код 0x" + error.HResult.ToString("X8") + ".";
                     await Send(channel, new TunReply(false, message, observation, diagnostic.Description + " " + diagnostic.Stages + " · " + diagnostic.StartupReport), boot.Token);

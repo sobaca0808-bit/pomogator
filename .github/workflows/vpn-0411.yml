@@ -1,0 +1,107 @@
+name: 0.4.11 focused TAP installation acceptance
+on:
+  push:
+    branches: [test/0411-tap-install]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-and-package:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Fetch unchanged 0.4.10 ZIP and official signed MSI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/17413591489/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile base-0410.zip
+          python windows/vpn/stand/Build-0411.py --base
+          New-Item driver-download -ItemType Directory | Out-Null
+          $msi='driver-download/OpenVPN-2.7.10-I001-amd64.msi'
+          Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile $msi
+          $hash=(Get-FileHash $msi -Algorithm SHA256).Hash
+          $sig=Get-AuthenticodeSignature -LiteralPath $msi
+          Write-Host "MSI_SHA=$hash AUTHENTICODE=$($sig.Status) PUBLISHER=$($sig.SignerCertificate.Subject)"
+          if($hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\.,'){throw 'Official package trust gate'}
+      - name: Build only managed UI and helper; retain original Xray and Wintun
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
+          Copy-Item base-kit ui-kit -Recurse
+          Copy-Item ui-build/PomogatorVpn.dll ui-kit/ -Force
+          New-Item ui-kit/drivers -ItemType Directory | Out-Null
+          Copy-Item driver-download/*.msi ui-kit/drivers/
+          if((Get-FileHash base-kit/xray-tun.exe).Hash -ne (Get-FileHash ui-kit/xray-tun.exe).Hash){throw 'Native engine changed'}
+      - name: Verify active protection
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
+      - name: Clean host — real 0.4.11 installation code, decline and accept; no manual setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Not disposable stand'}
+          $os=Get-CimInstance Win32_OperatingSystem
+          Write-Host "WINDOWS $($os.Caption) $($os.Version)"
+          if(@(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue).Count -or @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -match '(?i)TAP-Windows|OpenVPN').Count){throw 'Unexpected pre-existing TAP/OpenVPN'}
+          $before=@(Get-WindowsDriver -Online | Select-Object -ExpandProperty Driver)
+          $report=Join-Path (Get-Location) TAP-INSTALL-REPORT.txt
+          $p=Start-Process ui-kit/PomogatorVpn.exe -ArgumentList @('--tap-install-stand',('"{0}"' -f $report)) -WorkingDirectory (Resolve-Path ui-kit) -PassThru
+          if(!$p.WaitForExit(240000)){throw 'Installer outcome unconfirmed; no further action'}
+          if(Test-Path $report){Get-Content $report | Write-Host}
+          if($p.ExitCode -ne 0 -or !(Select-String -Quiet -LiteralPath $report -Pattern '^TAP_INSTALL_STAND_PASS$')){throw "Application setup failed: $($p.ExitCode)"}
+          $ctl=Join-Path $env:ProgramFiles 'OpenVPN/bin/tapctl.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $ctl
+          $hash=(Get-FileHash $ctl).Hash
+          Write-Host "INSTALLED_TOOL SHA=$hash AUTHENTICODE=$($sig.Status)"
+          if($sig.Status -ne 'Valid' -or $hash -ne '74C5A202DA94902CAE874B342C59DEE40F0D999A1A3A551730C557E54FCDAB9B'){throw 'Installed tool not confirmed'}
+          $drivers=@(Get-WindowsDriver -Online | Where-Object {$before -notcontains $_.Driver -and $_.OriginalFileName -and (Test-Path $_.OriginalFileName) -and (Get-Content $_.OriginalFileName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
+          if($drivers.Count -ne 1){throw 'TAP driver not uniquely installed'}
+          $cat=@(Get-ChildItem (Split-Path $drivers[0].OriginalFileName) -Filter '*.cat' -File)
+          if($cat.Count -ne 1){throw 'No unique CAT'}
+          $dsig=Get-AuthenticodeSignature -LiteralPath $cat[0].FullName
+          Write-Host "TAP_DRIVER_VERSION=$($drivers[0].Version) CAT=$($dsig.Status) PUBLISHER=$($dsig.SignerCertificate.Subject)"
+          if($dsig.Status -ne 'Valid' -or $dsig.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher'){throw 'Driver signature unverified'}
+      - name: One ordinary TAP connection with the actually installed driver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PMT_AB_WINTUN_FALLBACK='0'
+          & windows/vpn/stand/TAP-Rollback.ps1 -Scenario normal
+      - name: Build production DLL and standard ZIP from exact 0.4.10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -t:Rebuild -c Release -p:TunAbUiFixture=false -o candidate-build
+          python windows/vpn/stand/Build-0411.py
+      - name: Scan complete ZIP and expanded contents
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Defender-0411.ps1 -Stage runtime
+      - uses: actions/upload-artifact@v7
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.11-win-x64.zip
+          archive: false
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tap-0411-evidence
+          path: |
+            TAP-INSTALL-REPORT.txt
+            ab-results/NETWORK-ROLLBACK.txt
+            ab-results/B.txt
+            ab-results/AB-summary.txt
+            delivery-report/
+            runtime-stage/SHA256.txt
+          if-no-files-found: warn

@@ -331,25 +331,59 @@ internal static class TunWindows
     {
         if (Find(record) != null || InterfaceConflict(record) ||
             ExpectedGuid(record)!=Guid.Empty && Registration(ExpectedGuid(record)).Exists) return false;
-        if (record.PnpInstanceId == null) return !record.DeviceLaunchAttempted;
+        if (record.PnpInstanceId == null)
+            return !record.DeviceLaunchAttempted || LegacyUncreatedTap(record);
         return SessionInstance(record,record.PnpInstanceId) && DeviceState(record.PnpInstanceId) == PnpState.Absent;
+    }
+
+
+    // 0.4.10 armed the recovery record before checking for tapctl.
+    // For this legacy identity-less record, clear only when the original
+    // network matches and no TAP devnode (including phantom) exists at all.
+    // This path never deletes a device or changes a route.
+    private static bool LegacyUncreatedTap(TunRecovery record)
+    {
+        if(!record.UseTap || record.TapGuid!=null || record.PnpInstanceId!=null || !record.DeviceLaunchAttempted)return false;
+        try
+        {
+            if(NetworkInterface.GetAllNetworkInterfaces().Any(a=>a.Name.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
+                a.Description.Contains("TAP-Windows",StringComparison.OrdinalIgnoreCase)))return false;
+            using var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT");
+            if(root==null)return false;
+            if(root.GetSubKeyNames().Any(x=>x.Equals("NET",StringComparison.OrdinalIgnoreCase)))
+            {
+                using var net=root.OpenSubKey("NET");
+                if(net==null)return false;
+                foreach(var sub in net.GetSubKeyNames())
+                {
+                    using var device=net.OpenSubKey(sub);
+                    if(device==null || device.GetValue("HardwareID") is not string[] hardware)return false;
+                    if(hardware.Any(x=>x.Contains("tap0901",StringComparison.OrdinalIgnoreCase)))return false;
+                }
+            }
+            using var connections=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}");
+            if(connections==null)return false;
+            foreach(var sub in connections.GetSubKeyNames())
+            {
+                using var key=connections.OpenSubKey(sub+@"\Connection");
+                if(key?.GetValue("Name") is string alias && alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase))return false;
+            }
+            return MatchesBaseline(record.Before,Capture(IPAddress.Parse(record.Peer)));
+        }
+        catch(Exception){return false;}
     }
 
     internal static async Task<TunRecovery> CreateTap(TunRecovery record,CancellationToken token)
     {
         if(!record.UseTap || record.TapGuid!=null || record.PnpInstanceId!=null || !record.DeviceLaunchAttempted)
             throw new VpnError("Некорректная запись создания TAP.");
-        var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"OpenVPN","bin","tapctl.exe");
-        // Exact hash of the signed official OpenVPN 2.7.10 MSI's tapctl. Never run
-        // another exe from PATH, the working directory or a user writable folder.
-        if(!File.Exists(exe) || !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(exe))).Equals(
-            "74C5A202DA94902CAE874B342C59DEE40F0D999A1A3A551730C557E54FCDAB9B",StringComparison.OrdinalIgnoreCase))
-            throw new VpnError("Не найден проверенный TAP из OpenVPN 2.7.10. Установите официальный подписанный драйвер или выберите Wintun.");
+        TapDriverSetup.RequireReady();
+        var exe=TapDriverSetup.ToolPath;
         using var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\NET");
         var prior=(root?.GetSubKeyNames()??[]).Select(x=>@"ROOT\NET\"+x).ToHashSet(StringComparer.OrdinalIgnoreCase);
         token.ThrowIfCancellationRequested();
         var result=await Run(exe,"create","--hwid",@"root\tap0901","--name",TunConfig.Adapter(record.Id));
-        if(result?.Exit!=0)throw new VpnError("Штатное создание TAP не завершилось.");
+        if(result?.Exit!=0)throw new VpnError("TAPCTL_CREATE_FAILED exit="+(result?.Exit.ToString()??"TIMEOUT")+" · Штатное создание TAP не завершилось.");
         var ids=System.Text.RegularExpressions.Regex.Matches(result.Value.Output,@"\{[0-9A-Fa-f-]{36}\}").Select(m=>m.Value).Distinct().ToArray();
         if(ids.Length!=1 || !Guid.TryParse(ids[0],out var guid)||guid==Guid.Empty)
             throw new VpnError("TAP не вернул точный GUID. Неподтверждённое устройство не удаляется.");

@@ -17,6 +17,14 @@ public partial class App : Application
             else Shutdown(1);
             return;
         }
+#if TUN_AB_UI
+        if(e.Args.Length==2 && e.Args[0]=="--tap-install-stand")
+        {
+            ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            Shutdown(await TapInstallStand.Run(e.Args[1]));
+            return;
+        }
+#endif
         try { instance = LocalData.Lock(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

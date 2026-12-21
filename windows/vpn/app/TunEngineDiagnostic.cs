@@ -66,7 +66,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
     internal string StartupReport
     {
         get { lock(startupLock) return
-            $"B_STARTUP tcp_stack={ (GVisor ? "gvisor" : "UNKNOWN") } device={(Tap ? "tap" : "wintun")} helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
+            $"B_STARTUP tcp_stack={ (GVisor ? "gvisor" : "UNKNOWN") } device={(Tap ? "tap" : Started ? "wintun" : "UNKNOWN")} helper={helperPhase} process={processPhase} xray_pid={pid} exit={exitCode?.ToString()??"UNKNOWN"} "+
             $"stdout_lines={stdout} stdout_eof={stdoutEof} stderr_lines={stderr} stderr_eof={stderrEof} "+
             $"first_error={firstError??"UNKNOWN"} source={firstSource??"UNKNOWN"} "+
             $"marker={genericFailure??"none"} helper_error={helperFailure??"none"}"; }
@@ -130,7 +130,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
         {
             var fields = line.Split(' ');
             if (fields.Length != 3) return;
-            var stage = fields[1] switch { "adapter" => "Wintun", "routes" => "маршруты", "address" => "IPv4", "metric" => "метрика и MTU",
+            var stage = fields[1] switch { "adapter" => Tap ? "TAP-Windows6" : "Wintun", "routes" => "маршруты", "address" => "IPv4", "metric" => "метрика и MTU",
                 "dns" => "DNS", "filters" => "фильтры TUN", _ => null };
             if (System.Text.RegularExpressions.Regex.IsMatch(fields[1], @"^WFP/[0-9]{1,20}/(IN|OUT)[46]/(permit|block)/[0-9]{1,3}/[0-9]{1,3}$"))
                 stage = fields[1];
