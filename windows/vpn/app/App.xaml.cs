@@ -10,6 +10,13 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if(e.Args.Length==2 && e.Args[0]=="--tap-setup-admin")
+        {
+            if(int.TryParse(e.Args[1],out var caller) && caller>0)
+                Shutdown(await TapDriverSetup.InstallElevated(caller));
+            else Shutdown(65002);
+            return;
+        }
         if (e.Args.Length == 3 && e.Args[0] == "--tun-helper")
         {
             if (Guid.TryParseExact(e.Args[1], "N", out var id) && int.TryParse(e.Args[2], out var parent) && parent > 0)

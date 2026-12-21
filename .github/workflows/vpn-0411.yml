@@ -57,7 +57,7 @@ jobs:
           $before=@(Get-WindowsDriver -Online | Select-Object -ExpandProperty Driver)
           $report=Join-Path (Get-Location) TAP-INSTALL-REPORT.txt
           $p=Start-Process ui-kit/PomogatorVpn.exe -ArgumentList @('--tap-install-stand',('"{0}"' -f $report)) -WorkingDirectory (Resolve-Path ui-kit) -PassThru
-          if(!$p.WaitForExit(240000)){throw 'Installer outcome unconfirmed; no further action'}
+          if(!$p.WaitForExit(240000)){if(Test-Path $report){Get-Content $report | Write-Host};throw 'Installer outcome unconfirmed; no further action'}
           if(Test-Path $report){Get-Content $report | Write-Host}
           if($p.ExitCode -ne 0 -or !(Select-String -Quiet -LiteralPath $report -Pattern '^TAP_INSTALL_STAND_PASS$')){throw "Application setup failed: $($p.ExitCode)"}
           $ctl=Join-Path $env:ProgramFiles 'OpenVPN/bin/tapctl.exe'
