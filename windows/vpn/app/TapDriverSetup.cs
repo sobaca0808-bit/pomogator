@@ -136,22 +136,33 @@ internal static class TapDriverSetup
             if(!Hash(initial).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))
                 throw new VpnError("TAP_MSI_HASH_MISMATCH");
         token.ThrowIfCancellationRequested();
-        var start=new ProcessStartInfo(Environment.ProcessPath!) {
-            UseShellExecute=true,Verb="runas",WorkingDirectory=AppContext.BaseDirectory
-        };
-        start.ArgumentList.Add("--tap-setup-admin");
-        start.ArgumentList.Add(Environment.ProcessId.ToString());
-        Process? installer;
-        try{installer=await Task.Run(()=>Process.Start(start));}
-        catch(Win32Exception error) when(error.NativeErrorCode==1223){log("TAP_SETUP UAC_DECLINED");return false;}
-        using var p=installer??throw new VpnError("TAP_MSI_START_FAILED");
-        log("TAP_SETUP ELEVATED_WORKER_STARTED");
-        // Let the official installer finish its transaction even if cancelled.
-        await p.WaitForExitAsync();
-        log("TAP_SETUP MSI_WORKER_EXIT="+p.ExitCode+" HEX=0x"+unchecked((uint)p.ExitCode).ToString("X8"));
-        if(p.ExitCode is 3010 or 1641)throw new VpnError("TAP_SETUP_REBOOT_REQUIRED · Перезагрузите Windows перед подключением.");
-        if(p.ExitCode!=0)throw new VpnError("TAP_MSI_FAILED_"+p.ExitCode+" (0x"+unchecked((uint)p.ExitCode).ToString("X8")+")");
-        log("TAP_SETUP MSI_SHA256_OK AUTHENTICODE_OPENVPN_VALID MSI_EXIT=0");
+        int exit;
+        if(TunWindows.Administrator())
+        {
+            // Already elevated (including test runner). Do not invoke a second
+            // shell elevation or a second windowless WPF startup.
+            log("TAP_SETUP ALREADY_ELEVATED");
+            exit=await InstallElevated(Environment.ProcessId,log);
+        }
+        else
+        {
+            var start=new ProcessStartInfo(Environment.ProcessPath!) {
+                UseShellExecute=true,Verb="runas",WorkingDirectory=AppContext.BaseDirectory
+            };
+            start.ArgumentList.Add("--tap-setup-admin");
+            start.ArgumentList.Add(Environment.ProcessId.ToString());
+            Process? installer;
+            try{installer=await Task.Run(()=>Process.Start(start));}
+            catch(Win32Exception error) when(error.NativeErrorCode==1223){log("TAP_SETUP UAC_DECLINED");return false;}
+            using var p=installer??throw new VpnError("TAP_MSI_START_FAILED");
+            log("TAP_SETUP ELEVATED_WORKER_STARTED");
+            await p.WaitForExitAsync();
+            exit=p.ExitCode;
+        }
+        log("TAP_SETUP MSI_WORKER_EXIT="+exit+" HEX=0x"+unchecked((uint)exit).ToString("X8"));
+        if(exit is 3010 or 1641)throw new VpnError("TAP_SETUP_REBOOT_REQUIRED · Перезагрузите Windows перед подключением.");
+        if(exit!=0 && exit!=65009)throw new VpnError("TAP_MSI_FAILED_"+exit+" (0x"+unchecked((uint)exit).ToString("X8")+")");
+        log(exit==65009?"TAP_SETUP READY_WITHOUT_INSTALL":"TAP_SETUP MSI_SHA256_OK AUTHENTICODE_OPENVPN_VALID MSI_EXIT=0");
         token.ThrowIfCancellationRequested();
         for(int i=0;i<20;i++)
         {
@@ -161,7 +172,7 @@ internal static class TapDriverSetup
         }
         throw new VpnError("TAP_SETUP_POSTCHECK_"+status.Code);
     }
-    internal static async Task<int> InstallElevated(int parent)
+    internal static async Task<int> InstallElevated(int parent,Action<string>? log=null)
     {
         if(!TunWindows.Administrator() || !TunWindows.SupportsWindows)return 65001;
         try
@@ -171,12 +182,13 @@ internal static class TapDriverSetup
         }
         catch(Exception){return 65002;}
         var current=Inspect();
-        if(current.State==State.Ready)return 0;
+        if(current.State==State.Ready)return 65009;
         if(current.State!=State.Missing)return 65003;
         // A random new subdirectory below the protected Program Files root:
         // standard users cannot replace the verified package between validation
         // and msiexec. Never read or remove pre-existing content here.
-        string? staged=null, dir=null;
+        string? staged=null, dir=null, installerLog=null;
+        bool ownedDir=false;
         try
         {
             var pf=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -184,12 +196,14 @@ internal static class TapDriverSetup
             dir=Path.Combine(pf,"PomogatorTapSetup-"+Guid.NewGuid().ToString("N"));
             if(Directory.Exists(dir))return 65004;
             Directory.CreateDirectory(dir);
+            ownedDir=true;
             staged=Path.Combine(dir,MsiName);
             using(var src=new FileStream(MsiPath,FileMode.Open,FileAccess.Read,FileShare.Read))
             using(var dst=new FileStream(staged,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 await src.CopyToAsync(dst);
             using(var file=File.OpenRead(staged))
                 if(!Hash(file).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))return 65005;
+            log?.Invoke("TAP_SETUP STAGED_HASH_OK");
             // Trust provider works on the admin-only copy; Windows performs
             // its own signed-driver checks during standard MSI installation.
             try {await Task.Run(()=>VerifyPublisher(staged));}
@@ -198,22 +212,30 @@ internal static class TapDriverSetup
                 var m=Regex.Match(error.Message,@"^TAP_MSI_AUTHENTICODE_WINTRUST_0x([0-9A-F]{8})$");
                 return m.Success && uint.TryParse(m.Groups[1].Value,System.Globalization.NumberStyles.HexNumber,null,out var hr)?unchecked((int)hr):65006;
             }
+            log?.Invoke("TAP_SETUP WINTRUST_OK");
             if(Inspect().State!=State.Missing)return 65003;
             var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"msiexec.exe")) {
                 UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.SystemDirectory
             };
-            foreach(var arg in new[]{"/i",staged,"/qn","/norestart","ADDLOCAL=OpenVPN,Drivers,Drivers.TAPWindows6",
-                "INSTALLDIR="+Path.Combine(pf,"OpenVPN")})start.ArgumentList.Add(arg);
+            installerLog=Path.Combine(dir,"install.log");
+            start.Arguments="/i \""+staged+"\" /qn /norestart ADDLOCAL=OpenVPN,Drivers,Drivers.TAPWindows6 INSTALLDIR=\""+Path.Combine(pf,"OpenVPN")+"\" /L*v \""+installerLog+"\"";
+            log?.Invoke("TAP_SETUP MSI_START");
             using var p=Process.Start(start);
             if(p==null)return 65007;
+            log?.Invoke("TAP_SETUP MSI_PID="+p.Id);
             await p.WaitForExitAsync();
+            log?.Invoke("TAP_SETUP MSI_PROCESS_EXIT="+p.ExitCode);
             return p.ExitCode;
         }
         catch(Exception){return 65008;}
         finally
         {
-            try{if(staged!=null && File.Exists(staged))File.Delete(staged);}catch{}
-            try{if(dir!=null && Directory.Exists(dir))Directory.Delete(dir,false);}catch{}
+            if(ownedDir)
+            {
+                try{if(staged!=null && File.Exists(staged))File.Delete(staged);}catch{}
+                try{if(installerLog!=null && File.Exists(installerLog))File.Delete(installerLog);}catch{}
+                try{if(dir!=null && Directory.Exists(dir))Directory.Delete(dir,false);}catch{}
+            }
         }
     }
 
