@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -74,29 +74,49 @@ internal static class TapDriverSetup
             throw new VpnError(status.Code+" · TAP-Windows6 не подготовлен. Установите драйвер из комплекта с согласия пользователя или выберите Wintun.");
     }
 
-    private static async Task VerifyPublisher(string path)
+    // Native Windows trust provider, usable on Windows 10 without depending
+    // on a particular PowerShell version. The pinned full-file hash binds
+    // the installer to the independently validated official OpenVPN publisher.
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    private struct TrustFile
     {
-        // Use the OS Authenticode trust check, with no bypass, no custom trust root.
-        var script="$ErrorActionPreference='Stop'; try { $s=Get-AuthenticodeSignature -LiteralPath $env:PMT_TAP_MSI; Write-Output ([string]$s.Status); if($s.Status -ne 'Valid'){exit 1}; if($s.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\\.,'){Write-Output 'PublisherMismatch';exit 2};exit 0 } catch {Write-Output 'TrustCheckError';exit 3}";
-        var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe")){
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
-        };
-        start.ArgumentList.Add("-NoProfile");start.ArgumentList.Add("-NonInteractive");
-        start.ArgumentList.Add("-EncodedCommand");start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
-        start.Environment["PMT_TAP_MSI"]=path;
-        using var p=Process.Start(start)??throw new VpnError("TAP_MSI_SIGNATURE_CHECK_UNAVAILABLE");
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var output=p.StandardOutput.ReadToEndAsync(timeout.Token);
-        var errors=p.StandardError.ReadToEndAsync(timeout.Token);
-        try {await p.WaitForExitAsync(timeout.Token);}
-        catch(OperationCanceledException){if(!p.HasExited)p.Kill();throw new VpnError("TAP_MSI_SIGNATURE_CHECK_TIMEOUT");}
-        var lines=(await output).Trim().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-        await errors;
-        if(p.ExitCode!=0)
+        public uint Size;
+        [MarshalAs(UnmanagedType.LPWStr)] public string Path;
+        public IntPtr File, Subject;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TrustData
+    {
+        public uint Size;
+        public IntPtr PolicyCallback, SipClient;
+        public uint Ui, Revocation, Choice;
+        public IntPtr FileInfo;
+        public uint StateAction;
+        public IntPtr StateData, Url;
+        public uint Flags, UiContext;
+        public IntPtr SignatureSettings;
+    }
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    private static extern int WinVerifyTrust(IntPtr window,ref Guid action,ref TrustData data);
+
+    private static void VerifyPublisher(string path)
+    {
+        var info=new TrustFile {Size=(uint)Marshal.SizeOf<TrustFile>(),Path=path};
+        var ptr=Marshal.AllocHGlobal(Marshal.SizeOf<TrustFile>());
+        try
         {
-            var code=lines.FirstOrDefault(x=>x is "UnknownError" or "NotSigned" or "HashMismatch" or "NotTrusted" or "NotSupportedFileFormat" or "Incompatible" or "PublisherMismatch" or "TrustCheckError")??"UNKNOWN";
-            throw new VpnError("TAP_MSI_SIGNATURE_INVALID_OR_UNVERIFIED_"+code+"_EXIT_"+p.ExitCode);
+            Marshal.StructureToPtr(info,ptr,false);
+            var data=new TrustData {
+                Size=(uint)Marshal.SizeOf<TrustData>(),Ui=2,Revocation=1,Choice=1,
+                FileInfo=ptr,StateAction=1,Flags=0x80,UiContext=1
+            };
+            var action=new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            int result;
+            try {result=WinVerifyTrust(new IntPtr(-1),ref action,ref data);}
+            finally {data.StateAction=2;_ = WinVerifyTrust(new IntPtr(-1),ref action,ref data);}
+            if(result!=0)throw new VpnError("TAP_MSI_AUTHENTICODE_WINTRUST_0x"+unchecked((uint)result).ToString("X8"));
         }
+        finally {Marshal.DestroyStructure<TrustFile>(ptr);Marshal.FreeHGlobal(ptr);}
     }
 
     internal static async Task<bool> EnsureAsync(Func<bool> consent,Action<string> log,CancellationToken token)
@@ -115,7 +135,7 @@ internal static class TapDriverSetup
         using(var initial=File.OpenRead(MsiPath))
             if(!Hash(initial).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))
                 throw new VpnError("TAP_MSI_HASH_MISMATCH");
-        await VerifyPublisher(MsiPath);
+        await Task.Run(()=>VerifyPublisher(MsiPath),token);
         using var file=new FileStream(MsiPath,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(!Hash(file).Equals(MsiSha,StringComparison.OrdinalIgnoreCase))
             throw new VpnError("TAP_MSI_HASH_MISMATCH_AFTER_SIGNATURE");
