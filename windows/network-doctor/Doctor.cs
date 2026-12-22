@@ -96,7 +96,7 @@ internal static class Doctor
                 string mode = section == "RAS" ? "--native-ras" : section == "WINSOCK" ? "--native-winsock" : section == "WFP" ? "--native-wfp" : null;
                 var result = mode != null ? Run(Exe,mode,null,section,35) :
                     Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-                        "-NoLogo -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd()))\"", script, section,55);
+                        "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd()))\"", script, section,55);
                 write(result.Text);
                 write("SECTION_END UTC=" + Now + " QPC=" + Stopwatch.GetTimestamp());
                 if (result.Ok) ok++; else unknown++;
@@ -166,7 +166,7 @@ internal static class Doctor
                 bool stderr = errorTruncated || (!String.IsNullOrWhiteSpace(errorText) && !progressOnly);
                 if(progressOnly) rows.Add("PowerShell initialization progress only (no error records).");
                 bool valid = p.ExitCode==0 && end && !partial && !stderr;
-                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command stderr (raw omitted; CLIXML=" + errorText.TrimStart().StartsWith("#< CLIXML") + "; chars=" + errorText.Length + ")":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
+                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command stderr (raw omitted; CLIXML=" + errorText.TrimStart().StartsWith("#< CLIXML") + "; chars=" + errorText.Length + "; headerAt=" + errorText.IndexOf("#< CLIXML",StringComparison.Ordinal) + "; progress=" + errorText.Contains("progress") + "; completion=" + end + "; rows=" + rows.Count + ")":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
                 else rows.Add("STATUS=OK");
                 return new Result{Ok=valid,Text=String.Join(Environment.NewLine,rows.ToArray())};
             }
@@ -178,7 +178,7 @@ internal static class Doctor
     static bool IsProgressOnly(string input)
     {
         if(String.IsNullOrWhiteSpace(input)) return false;
-        string s=input.Trim();
+        string s=input.Trim().TrimStart('\uFEFF').TrimStart();
         if(!s.StartsWith("#< CLIXML",StringComparison.Ordinal))return false;
         s=s.Substring(9).Trim();
         try {
@@ -346,6 +346,10 @@ internal static class Doctor
         if(!r.Ok)return 1;
         cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
         if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
+        r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
+            "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd()))\"",
+            "$ErrorActionPreference='Stop'; Write-Output 'D|CONTROL'; Write-Output 'STATUS=OK'", "TEST",10);
+        if(!r.Ok) {Console.WriteLine(r.Text);return 1;}
         Console.WriteLine("SELFTEST PASS: ABI size, privacy, missing marker, completion marker, cancel/timeout");
         return 0;
     }
