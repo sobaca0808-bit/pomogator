@@ -96,7 +96,7 @@ internal static class Doctor
                 string mode = section == "RAS" ? "--native-ras" : section == "WINSOCK" ? "--native-winsock" : section == "WFP" ? "--native-wfp" : null;
                 var result = mode != null ? Run(Exe,mode,null,section,35) :
                     Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-                        "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd().TrimStart([char]0xFEFF)))\"", script, section,55);
+                        PowerShellArgs(script), null, section,55);
                 write(result.Text);
                 write("SECTION_END UTC=" + Now + " QPC=" + Stopwatch.GetTimestamp());
                 if (result.Ok) ok++; else unknown++;
@@ -114,6 +114,21 @@ internal static class Doctor
         catch (Exception e) { Console.WriteLine("Аудит завершён: " + Code(e)); return 2; }
         finally { if(report!=null) report.Dispose(); key=null; }
     }
+    // The script is trusted, embedded, plain text. No command-line data from the user.
+    // Quote one argv according to the Windows process argument escaping rules.
+    static string PowerShellArgs(string script)
+    {
+        if(script.Length>20000) throw new InvalidOperationException("embedded script length");
+        var b=new StringBuilder("\""); int slash=0;
+        foreach(char c in script) {
+            if(c=='\\') { slash++; continue; }
+            if(c=='"') {b.Append('\\',slash*2+1);b.Append('"');}
+            else {b.Append('\\',slash);b.Append(c);}
+            slash=0;
+        }
+        b.Append('\\',slash*2);b.Append('"');
+        return "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "+b.ToString();
+    }
     sealed class Result { public bool Ok; public string Text; }
     static Result Run(string file, string arg, string input, string section, int seconds)
     {
@@ -122,7 +137,7 @@ internal static class Doctor
         try
         {
             var psi = new ProcessStartInfo(file,arg) { UseShellExecute=false, CreateNoWindow=true,
-                RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true,
+                RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=input!=null,
                 StandardOutputEncoding=Utf8, StandardErrorEncoding=Utf8, WorkingDirectory=Environment.SystemDirectory };
             psi.EnvironmentVariables["PMT_DOCTOR_SECTION"]=section;
             psi.EnvironmentVariables["PMT_DOCTOR_KEY"]=key ?? "";
@@ -138,7 +153,7 @@ internal static class Doctor
                 };
                 if(!p.Start()) return Unknown("process start failed");
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
-                Task t = Task.Factory.StartNew(delegate { try { if(input!=null) p.StandardInput.Write(input); p.StandardInput.Close(); } catch(IOException) {} catch(InvalidOperationException) {} });
+                if(input!=null) Task.Factory.StartNew(delegate { try { p.StandardInput.Write(input); p.StandardInput.Close(); } catch(IOException) {} catch(InvalidOperationException) {} });
                 var sw = Stopwatch.StartNew();
                 while(!p.WaitForExit(150))
                 {
@@ -347,8 +362,7 @@ internal static class Doctor
         cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
         if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
         r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-            "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd().TrimStart([char]0xFEFF)))\"",
-            "$ErrorActionPreference='Stop'; Write-Output 'D|CONTROL'; Write-Output 'STATUS=OK'", "TEST",10);
+            PowerShellArgs("$ErrorActionPreference='Stop'; Write-Output \"D|CONTROL\"; Write-Output 'STATUS=OK'"), null, "TEST",10);
         if(!r.Ok || !r.Text.Contains("CONTROL")) {Console.WriteLine(r.Text);return 1;}
         Console.WriteLine("SELFTEST PASS: ABI size, privacy, missing marker, completion marker, cancel/timeout");
         return 0;
