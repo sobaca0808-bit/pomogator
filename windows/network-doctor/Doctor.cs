@@ -1,0 +1,319 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Text.RegularExpressions;
+
+[assembly: AssemblyTitle("POMOGATOR Windows Network Doctor")]
+[assembly: AssemblyProduct("POMOGATOR Windows Network Doctor")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
+
+internal static class Doctor
+{
+    static volatile bool cancelled;
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+    static string key;
+    static string Exe { get { return Assembly.GetExecutingAssembly().Location; } }
+    static string Now { get { return DateTime.UtcNow.ToString("o"); } }
+    static bool Admin()
+    {
+        using (var id = WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+    static string Code(Exception e) { return e.GetType().Name + " 0x" + e.HResult.ToString("X8"); }
+    static string Safe(string s)
+    {
+        if (String.IsNullOrEmpty(s)) return "UNKNOWN";
+        if (s.Length > 120 || s.IndexOfAny(new[]{'\\','/',':','@','\r','\n'}) >= 0 ||
+            Regex.IsMatch(s, @"\b\d{1,3}(\.\d{1,3}){3}\b")) return "[redacted]";
+        return Regex.Replace(s, @"[^\p{L}\p{N}\p{M} ._()#-]", "_");
+    }
+    static int Main(string[] args)
+    {
+        Console.OutputEncoding = Utf8;
+        if (args.Length == 1 && args[0] == "--native-wfp") return Native(Wfp);
+        if (args.Length == 1 && args[0] == "--native-winsock") return Native(Winsock);
+        if (args.Length == 1 && args[0] == "--native-ras") return Native(Ras);
+        if (args.Length == 1 && args[0] == "--self-test") return SelfTest();
+        bool batch = args.Length == 1 && args[0] == "--batch";
+        if (args.Length != 0 && !batch) return 2;
+        if (!Environment.Is64BitOperatingSystem || !Environment.Is64BitProcess)
+        { Console.WriteLine("Нужна Windows 10/11 x64."); return 2; }
+        Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e) { e.Cancel = true; cancelled = true; };
+        byte[] secret = new byte[32]; using(var rng = RandomNumberGenerator.Create()) rng.GetBytes(secret);
+        key = Convert.ToBase64String(secret);
+        Array.Clear(secret,0,secret.Length);
+        string folder = Path.Combine(Path.GetDirectoryName(Exe), "RESULTS");
+        string path = null;
+        StreamWriter report = null;
+        try
+        {
+            foreach (string dir in new[]{folder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PomogatorNetworkDoctor","RESULTS")})
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    path = Path.Combine(dir, "NETWORK-DOCTOR-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0,8) + ".txt");
+                    report = new StreamWriter(new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read),new UTF8Encoding(true));
+                    break;
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+            }
+            if (report == null) throw new IOException("Report cannot be created.");
+            report.AutoFlush = true;
+            Action<string> write = delegate(string s) { report.WriteLine(s); };
+            write("ПОМОГАТОР Windows Network Doctor 0.1.0 | READ-ONLY");
+            write("SESSION=" + Guid.NewGuid().ToString("N") + " UTC_START=" + Now);
+            write("ADMIN=" + Admin() + " ARCH=x64 QPC_HZ=" + Stopwatch.Frequency);
+            write("Аудит конфигурации, не проверка соединения. Сетевые запросы отсутствуют. IP заменены псевдонимами в пределах отчёта. Названия драйверов и компоненты могут раскрывать состав установленного ПО. Отчёт локальный.");
+            write("Причина WinSock 10054: UNKNOWN. Задача — выявить кандидатов для последующей проверки; наличие фильтра или отсутствие событий не доказывает блокировку.");
+            Console.WriteLine("ПОМОГАТОР Windows Network Doctor 0.1.0");
+            Console.WriteLine("Только чтение. Никаких подключений, ремонта или изменений защиты.");
+            Console.WriteLine("Ctrl+C — отмена. " + (Admin() ? "Права администратора: да." : "Без администратора: часть данных может быть UNKNOWN."));
+            string script;
+            using(var sr = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Audit.ps1"),Utf8)) script = sr.ReadToEnd();
+            var sections = new[] {
+                "SYSTEM","SERVICES","ADAPTERS","NDIS","TCPIP","REGISTRY","DRIVERS","ICS",
+                "RAS","WINSOCK","WFP","WFP_EVENTS"
+            };
+            int ok = 0, unknown = 0;
+            foreach(string section in sections)
+            {
+                if (cancelled) { write("[" + section + "] STATUS=UNKNOWN причина: отменено до запуска"); unknown++; continue; }
+                Console.WriteLine("Проверка: " + section);
+                write("\n[" + section + "] UTC=" + Now + " QPC=" + Stopwatch.GetTimestamp());
+                string mode = section == "RAS" ? "--native-ras" : section == "WINSOCK" ? "--native-winsock" : section == "WFP" ? "--native-wfp" : null;
+                var result = mode != null ? Run(Exe,mode,null,section,35) :
+                    Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
+                        "-NoLogo -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd()))\"", script, section,55);
+                write(result.Text);
+                write("SECTION_END UTC=" + Now + " QPC=" + Stopwatch.GetTimestamp());
+                if (result.Ok) ok++; else unknown++;
+            }
+            write("\nИТОГ: " + (cancelled ? "CANCELLED" : unknown > 0 ? "PARTIAL" : "COLLECTED"));
+            write("SECTIONS_OK=" + ok + " SECTIONS_UNKNOWN=" + unknown + " UTC_END=" + Now);
+            write("Не исправляли Winsock, маршруты, DNS, драйверы, ICS, службы, аудит или защиту. Не запускали VPN, не записывали пакеты. Неполные данные не считаются нормой.");
+            write("Следующий шаг: сравнить конфигурацию с рабочим Windows; при необходимости отдельный согласованный замер того же сокета. Ошибка 10054 остаётся UNKNOWN.");
+            report.Dispose(); report = null;
+            Console.WriteLine("\nГотово. Отчёт: " + path);
+            Console.WriteLine("Перед отправкой проверьте содержимое отчёта.");
+            if (!batch && !Console.IsInputRedirected) { Console.WriteLine("Нажмите Enter для выхода."); Console.ReadLine(); }
+            return cancelled ? 3 : 0;
+        }
+        catch (Exception e) { Console.WriteLine("Аудит завершён: " + Code(e)); return 2; }
+        finally { if(report!=null) report.Dispose(); key=null; }
+    }
+    sealed class Result { public bool Ok; public string Text; }
+    static Result Run(string file, string arg, string input, string section, int seconds)
+    {
+        var b = new StringBuilder(); bool truncated = false; bool stderr = false;
+        int cap = 600000;
+        try
+        {
+            var psi = new ProcessStartInfo(file,arg) { UseShellExecute=false, CreateNoWindow=true,
+                RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true,
+                StandardOutputEncoding=Utf8, StandardErrorEncoding=Utf8, WorkingDirectory=Environment.SystemDirectory };
+            psi.EnvironmentVariables["PMT_DOCTOR_SECTION"]=section;
+            psi.EnvironmentVariables["PMT_DOCTOR_KEY"]=key ?? "";
+            using(var p = new Process { StartInfo=psi })
+            {
+                p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+                    if(e.Data==null) return;
+                    lock(b) { if(b.Length+e.Data.Length+2 <= cap) b.AppendLine(e.Data); else truncated=true; }
+                };
+                p.ErrorDataReceived += delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null && e.Data.Length>0) stderr=true; };
+                if(!p.Start()) return Unknown("process start failed");
+                p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                Task t = Task.Factory.StartNew(delegate { try { if(input!=null) p.StandardInput.Write(input); p.StandardInput.Close(); } catch(IOException) {} catch(InvalidOperationException) {} });
+                var sw = Stopwatch.StartNew();
+                while(!p.WaitForExit(150))
+                {
+                    if(cancelled || sw.Elapsed.TotalSeconds>=seconds)
+                    {
+                        try { if(!p.HasExited) p.Kill(); } catch(InvalidOperationException) {}
+                        p.WaitForExit(3000);
+                        return Unknown(cancelled ? "cancelled" : "timeout");
+                    }
+                }
+                p.WaitForExit(); // drain both async streams after process exit
+                string output;
+                lock(b) output=b.ToString();
+                if(truncated) return Unknown("output limit; partial stream discarded");
+                // Accept only structured collector lines. Do not retain console banners, unexpected PowerShell output or raw errors.
+                var rows=new List<string>(); bool end=false, partial=false;
+                foreach(string line in output.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if(line.StartsWith("D|")) rows.Add(line.Substring(2));
+                    else if(line=="STATUS=OK") end=true;
+                    else if(line.StartsWith("STATUS=UNKNOWN")) { partial=true; rows.Add(line); }
+                }
+                bool valid = p.ExitCode==0 && end && !partial && !stderr;
+                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command error (raw omitted)":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
+                else rows.Add("STATUS=OK");
+                return new Result{Ok=valid,Text=String.Join(Environment.NewLine,rows.ToArray())};
+            }
+        }
+        catch(Exception e) { return Unknown(Code(e)); }
+    }
+    static Result Unknown(string s) { return new Result{Ok=false,Text="STATUS=UNKNOWN причина: "+s}; }
+    static void D(string s) { Console.WriteLine("D|" + s); }
+    static int Native(Action action)
+    {
+        try { action(); Console.WriteLine("STATUS=OK"); return 0; }
+        catch(Exception ex) { Console.WriteLine("STATUS=UNKNOWN "+Code(ex)); return 1; }
+    }
+    static bool Running(string service)
+    {
+        using(var controller=new ServiceController(service)) return controller.Status==ServiceControllerStatus.Running;
+    }
+    static void Check(uint code,string label) { if(code!=0) { D(label+" error=0x"+code.ToString("X8")); throw new InvalidOperationException(label); } }
+    // WFP management read APIs only: no policy, filter conditions or app IDs collected.
+    delegate uint CreateEnum(IntPtr engine,IntPtr template,out IntPtr en);
+    delegate uint Enumerate(IntPtr engine,IntPtr en,uint count,out IntPtr array,out uint returned);
+    delegate uint DestroyEnum(IntPtr engine,IntPtr en);
+    [StructLayout(LayoutKind.Sequential)] struct ProviderHead { public Guid id; public IntPtr name,description; public uint flags; }
+    static void Wfp()
+    {
+        if(!Running("BFE")) throw new InvalidOperationException("BFE not running; not starting it");
+        IntPtr engine; Check(FwpmEngineOpen0(null,10,IntPtr.Zero,IntPtr.Zero,out engine),"FwpmEngineOpen0");
+        try {
+            CountWfp(engine,"providers",FwpmProviderCreateEnumHandle0,FwpmProviderEnum0,FwpmProviderDestroyEnumHandle0,true);
+            CountWfp(engine,"callouts",FwpmCalloutCreateEnumHandle0,FwpmCalloutEnum0,FwpmCalloutDestroyEnumHandle0,false);
+            CountWfp(engine,"filters",FwpmFilterCreateEnumHandle0,FwpmFilterEnum0,FwpmFilterDestroyEnumHandle0,false);
+        } finally { Check(FwpmEngineClose0(engine),"FwpmEngineClose0"); }
+        D("Objects accessible to current token; not a blockage verdict.");
+    }
+    static void CountWfp(IntPtr engine,string label,CreateEnum create,Enumerate next,DestroyEnum destroy,bool providers)
+    {
+        IntPtr en; Check(create(engine,IntPtr.Zero,out en),label+" create");
+        uint total=0;
+        try {
+            while(true) {
+                IntPtr arr; uint n;
+                Check(next(engine,en,128,out arr,out n),label+" enum");
+                try {
+                    if(n>128 || (n>0 && arr==IntPtr.Zero)) throw new InvalidOperationException();
+                    total+=n;
+                    if(total>50000) throw new InvalidOperationException("enumeration cap");
+                    if(providers)
+                        for(int i=0;i<n;i++) {
+                            var v=(ProviderHead)Marshal.PtrToStructure(Marshal.ReadIntPtr(arr,i*IntPtr.Size),typeof(ProviderHead));
+                            D("provider="+Safe(Marshal.PtrToStringUni(v.name))+" flags=0x"+v.flags.ToString("X"));
+                        }
+                } finally { if(arr!=IntPtr.Zero) FwpmFreeMemory0(ref arr); }
+                if(n==0) break;
+            }
+        } finally { Check(destroy(engine,en),label+" destroy"); }
+        D(label+" visible_count="+total);
+    }
+    [DllImport("fwpuclnt.dll",CharSet=CharSet.Unicode)] static extern uint FwpmEngineOpen0(string server,uint auth,IntPtr identity,IntPtr session,out IntPtr engine);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmEngineClose0(IntPtr engine);
+    [DllImport("fwpuclnt.dll")] static extern void FwpmFreeMemory0(ref IntPtr p);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmProviderCreateEnumHandle0(IntPtr e,IntPtr t,out IntPtr h);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmProviderEnum0(IntPtr e,IntPtr h,uint c,out IntPtr a,out uint n);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmProviderDestroyEnumHandle0(IntPtr e,IntPtr h);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmCalloutCreateEnumHandle0(IntPtr e,IntPtr t,out IntPtr h);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmCalloutEnum0(IntPtr e,IntPtr h,uint c,out IntPtr a,out uint n);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmCalloutDestroyEnumHandle0(IntPtr e,IntPtr h);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterCreateEnumHandle0(IntPtr e,IntPtr t,out IntPtr h);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterEnum0(IntPtr e,IntPtr h,uint c,out IntPtr a,out uint n);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterDestroyEnumHandle0(IntPtr e,IntPtr h);
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct Proto {
+        public uint s1,s2,s3,s4,flags; public Guid provider; public uint catalog;
+        public int chainLength; [MarshalAs(UnmanagedType.ByValArray,SizeConst=7)] public uint[] chain;
+        public int version,family,maxAddr,minAddr,socket,protocol,maxOffset,order,security;
+        public uint messageSize,reserved;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=256)] public string name;
+    }
+    delegate int Wsc(IntPtr protocols,IntPtr buffer,ref uint bytes,out int error);
+    [DllImport("ws2_32.dll")] static extern int WSCEnumProtocols(IntPtr protocols,IntPtr buffer,ref uint bytes,out int error);
+    [DllImport("ws2_32.dll")] static extern int WSCEnumProtocols32(IntPtr protocols,IntPtr buffer,ref uint bytes,out int error);
+    static void Winsock() { Catalog("x64",WSCEnumProtocols); Catalog("x86",WSCEnumProtocols32); }
+    static void Catalog(string arch,Wsc fn)
+    {
+        uint len=0; int error;
+        int ret=fn(IntPtr.Zero,IntPtr.Zero,ref len,out error);
+        if(ret==0 && len==0) { D(arch+" entries=0"); return; }
+        if(ret!=-1 || error!=10055 || len==0 || len>4*1024*1024) { D(arch+" sizing error="+error); throw new InvalidOperationException(); }
+        IntPtr buf=Marshal.AllocHGlobal((int)len); uint capacity=len;
+        try {
+            int n=fn(IntPtr.Zero,buf,ref len,out error);
+            int size=Marshal.SizeOf(typeof(Proto));
+            if(n<0 || (long)n*size>capacity || len>capacity) { D(arch+" enum error="+error); throw new InvalidOperationException(); }
+            var entries = new List<Proto>(); var ids=new HashSet<uint>();
+            for(int i=0;i<n;i++) { Proto p=(Proto)Marshal.PtrToStructure(IntPtr.Add(buf,i*size),typeof(Proto)); entries.Add(p); ids.Add(p.catalog); }
+            bool missing=false, tcp4=false, tcp6=false; int layered=0;
+            foreach(var p in entries) {
+                if(p.chainLength>1) layered++;
+                if(p.chainLength<0 || p.chainLength>7) missing=true;
+                else if(p.chainLength>1) for(int j=0;j<p.chainLength;j++) if(!ids.Contains(p.chain[j])) missing=true;
+                if(p.socket==1 && p.protocol==6 && p.chainLength==1) { tcp4 |= p.family==2; tcp6 |= p.family==23; }
+                D(arch+" id="+p.catalog+" provider="+p.provider+" family="+p.family+" socket="+p.socket+" protocol="+p.protocol+" chainLength="+p.chainLength+" name="+Safe(p.name));
+            }
+            D(arch+" entries="+n+" layered="+layered+" chain_reference_missing="+missing+" base_tcp4="+tcp4+" base_tcp6="+tcp6);
+            if(missing || !tcp4 || !tcp6) D("REVIEW: каталог требует проверки; не доказательство причины 10054.");
+        } finally { Marshal.FreeHGlobal(buf); }
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct RasConn {
+        public uint size; public IntPtr handle;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=257)] public string entry;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=17)] public string deviceType;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=129)] public string deviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string phonebook;
+        public uint subEntry; public Guid guid; public uint flags;
+        public uint luidLow; public int luidHigh; public Guid correlation;
+    }
+    [DllImport("rasapi32.dll",CharSet=CharSet.Unicode)] static extern uint RasEnumConnectionsW(IntPtr buffer,ref uint bytes,out uint count);
+    [DllImport("iphlpapi.dll")] static extern uint ConvertInterfaceLuidToIndex(ref ulong luid,out uint index);
+    static void Ras()
+    {
+        if(!Running("RasMan")) throw new InvalidOperationException("RasMan not running; no activation");
+        int size=Marshal.SizeOf(typeof(RasConn));
+        uint bytes=(uint)size,count;
+        IntPtr buf=Marshal.AllocHGlobal(size);
+        try {
+            Marshal.WriteInt32(buf,size);
+            uint code=RasEnumConnectionsW(buf,ref bytes,out count);
+            if(code==603 && bytes>size && bytes<=1024*1024) {
+                Marshal.FreeHGlobal(buf); buf=IntPtr.Zero; buf=Marshal.AllocHGlobal((int)bytes);
+                Marshal.WriteInt32(buf,size); code=RasEnumConnectionsW(buf,ref bytes,out count);
+            }
+            Check(code,"RasEnumConnections");
+            if((long)count*size>bytes) throw new InvalidOperationException();
+            int pppoe=0;
+            for(int i=0;i<count;i++) {
+                var c=(RasConn)Marshal.PtrToStructure(IntPtr.Add(buf,i*size),typeof(RasConn));
+                bool isPppoe=String.Equals(c.deviceType,"pppoe",StringComparison.OrdinalIgnoreCase);
+                if(isPppoe) pppoe++;
+                ulong luid=((ulong)(uint)c.luidHigh<<32)|c.luidLow; uint index;
+                uint r=ConvertInterfaceLuidToIndex(ref luid,out index);
+                D("RAS entry type="+(isPppoe?"PPPoE":Safe(c.deviceType))+" IF="+(r==0?index.ToString():"UNKNOWN")+" (enumerated, not active-state proof)");
+            }
+            D("RAS visible_connections="+count+" PPPoE_entries="+pppoe);
+        } finally { if(buf!=IntPtr.Zero) Marshal.FreeHGlobal(buf); }
+    }
+    static int SelfTest()
+    {
+        if(Marshal.SizeOf(typeof(Proto))!=628 || Safe("vless://secret")!="[redacted]" || Safe("192.0.2.1")!="[redacted]" || Safe("klim6.sys")!="klim6.sys") return 1;
+        var r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c exit 7",null,"TEST",3);
+        if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
+        r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c echo STATUS=OK",null,"TEST",3);
+        if(!r.Ok)return 1;
+        cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
+        if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
+        Console.WriteLine("SELFTEST PASS: ABI size, privacy, missing marker, completion marker, cancel/timeout");
+        return 0;
+    }
+}
