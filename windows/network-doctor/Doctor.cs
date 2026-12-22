@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Text.RegularExpressions;
+using System.Xml;
 
 [assembly: AssemblyTitle("POMOGATOR Windows Network Doctor")]
 [assembly: AssemblyProduct("POMOGATOR Windows Network Doctor")]
@@ -116,7 +117,7 @@ internal static class Doctor
     sealed class Result { public bool Ok; public string Text; }
     static Result Run(string file, string arg, string input, string section, int seconds)
     {
-        var b = new StringBuilder(); bool truncated = false; bool stderr = false;
+        var b = new StringBuilder(); var errors = new StringBuilder(); bool truncated = false; bool errorTruncated=false;
         int cap = 600000;
         try
         {
@@ -131,7 +132,10 @@ internal static class Doctor
                     if(e.Data==null) return;
                     lock(b) { if(b.Length+e.Data.Length+2 <= cap) b.AppendLine(e.Data); else truncated=true; }
                 };
-                p.ErrorDataReceived += delegate(object sender,DataReceivedEventArgs e) { if(e.Data!=null && e.Data.Length>0) stderr=true; };
+                p.ErrorDataReceived += delegate(object sender,DataReceivedEventArgs e) {
+                    if(e.Data==null) return;
+                    lock(errors) { if(errors.Length+e.Data.Length+2<=65536) errors.AppendLine(e.Data); else errorTruncated=true; }
+                };
                 if(!p.Start()) return Unknown("process start failed");
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
                 Task t = Task.Factory.StartNew(delegate { try { if(input!=null) p.StandardInput.Write(input); p.StandardInput.Close(); } catch(IOException) {} catch(InvalidOperationException) {} });
@@ -157,13 +161,41 @@ internal static class Doctor
                     else if(line=="STATUS=OK") end=true;
                     else if(line.StartsWith("STATUS=UNKNOWN")) { partial=true; rows.Add(line); }
                 }
+                string errorText; lock(errors) errorText=errors.ToString();
+                bool progressOnly = !errorTruncated && IsProgressOnly(errorText);
+                bool stderr = errorTruncated || (!String.IsNullOrWhiteSpace(errorText) && !progressOnly);
+                if(progressOnly) rows.Add("PowerShell initialization progress only (no error records).");
                 bool valid = p.ExitCode==0 && end && !partial && !stderr;
-                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command error (raw omitted)":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
+                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command stderr (raw omitted; CLIXML=" + errorText.TrimStart().StartsWith("#< CLIXML") + "; chars=" + errorText.Length + ")":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
                 else rows.Add("STATUS=OK");
                 return new Result{Ok=valid,Text=String.Join(Environment.NewLine,rows.ToArray())};
             }
         }
         catch(Exception e) { return Unknown(Code(e)); }
+    }
+    // PowerShell emits initialization progress on stderr as CLIXML. Accept only
+    // structurally validated progress records, never warnings/errors or unparsed text.
+    static bool IsProgressOnly(string input)
+    {
+        if(String.IsNullOrWhiteSpace(input)) return false;
+        string s=input.Trim();
+        if(!s.StartsWith("#< CLIXML",StringComparison.Ordinal))return false;
+        s=s.Substring(9).Trim();
+        try {
+            var doc=new XmlDocument(); doc.XmlResolver=null;
+            using(var sr=new StringReader(s))
+            using(var xr=XmlReader.Create(sr,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null}))
+                doc.Load(xr);
+            if(doc.DocumentElement==null || doc.DocumentElement.LocalName!="Objs")return false;
+            int n=0;
+            foreach(XmlNode child in doc.DocumentElement.ChildNodes) {
+                if(child.NodeType==XmlNodeType.Whitespace || child.NodeType==XmlNodeType.SignificantWhitespace)continue;
+                var e=child as XmlElement;
+                if(e==null || e.GetAttribute("S")!="progress" || (e.LocalName!="Obj" && e.LocalName!="S"))return false;
+                n++;
+            }
+            return n>0;
+        } catch {return false;}
     }
     static Result Unknown(string s) { return new Result{Ok=false,Text="STATUS=UNKNOWN причина: "+s}; }
     static void D(string s) { Console.WriteLine("D|" + s); }
@@ -184,7 +216,7 @@ internal static class Doctor
     [StructLayout(LayoutKind.Sequential)] struct ProviderHead { public Guid id; public IntPtr name,description; public uint flags; }
     static void Wfp()
     {
-        if(!Running("BFE")) throw new InvalidOperationException("BFE not running; not starting it");
+        if(!Running("BFE")) { D("BFE not already running; not starting it"); throw new InvalidOperationException(); }
         IntPtr engine; Check(FwpmEngineOpen0(null,10,IntPtr.Zero,IntPtr.Zero,out engine),"FwpmEngineOpen0");
         try {
             CountWfp(engine,"providers",FwpmProviderCreateEnumHandle0,FwpmProviderEnum0,FwpmProviderDestroyEnumHandle0,true);
@@ -279,7 +311,7 @@ internal static class Doctor
     [DllImport("iphlpapi.dll")] static extern uint ConvertInterfaceLuidToIndex(ref ulong luid,out uint index);
     static void Ras()
     {
-        if(!Running("RasMan")) throw new InvalidOperationException("RasMan not running; no activation");
+        if(!Running("RasMan")) { D("RasMan not already running; no activation"); throw new InvalidOperationException(); }
         int size=Marshal.SizeOf(typeof(RasConn));
         uint bytes=(uint)size,count;
         IntPtr buf=Marshal.AllocHGlobal(size);
@@ -306,6 +338,7 @@ internal static class Doctor
     }
     static int SelfTest()
     {
+        if(!IsProgressOnly("#< CLIXML\n<Objs><Obj S=\"progress\" /></Objs>") || IsProgressOnly("#< CLIXML\n<Objs><S S=\"error\">error</S></Objs>") || IsProgressOnly("not XML"))return 1;
         if(Marshal.SizeOf(typeof(Proto))!=628 || Safe("vless://secret")!="[redacted]" || Safe("192.0.2.1")!="[redacted]" || Safe("klim6.sys")!="klim6.sys") return 1;
         var r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c exit 7",null,"TEST",3);
         if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
