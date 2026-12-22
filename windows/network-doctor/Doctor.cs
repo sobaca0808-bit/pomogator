@@ -96,7 +96,7 @@ internal static class Doctor
                 string mode = section == "RAS" ? "--native-ras" : section == "WINSOCK" ? "--native-winsock" : section == "WFP" ? "--native-wfp" : null;
                 var result = mode != null ? Run(Exe,mode,null,section,35) :
                     Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-                        "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd()))\"", script, section,55);
+                        "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd().TrimStart([char]0xFEFF)))\"", script, section,55);
                 write(result.Text);
                 write("SECTION_END UTC=" + Now + " QPC=" + Stopwatch.GetTimestamp());
                 if (result.Ok) ok++; else unknown++;
@@ -347,9 +347,9 @@ internal static class Doctor
         cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
         if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
         r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-            "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd()))\"",
+            "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command \"$ProgressPreference='SilentlyContinue'; & ([scriptblock]::Create([Console]::In.ReadToEnd().TrimStart([char]0xFEFF)))\"",
             "$ErrorActionPreference='Stop'; Write-Output 'D|CONTROL'; Write-Output 'STATUS=OK'", "TEST",10);
-        if(!r.Ok) {Console.WriteLine(r.Text);return 1;}
+        if(!r.Ok || !r.Text.Contains("CONTROL")) {Console.WriteLine(r.Text);return 1;}
         Console.WriteLine("SELFTEST PASS: ABI size, privacy, missing marker, completion marker, cancel/timeout");
         return 0;
     }
