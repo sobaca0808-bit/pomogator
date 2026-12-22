@@ -65,6 +65,7 @@ foreach($k in $before.Keys){
 $reports=@(Get-ChildItem (Join-Path $dest 'RESULTS') -Filter 'NETWORK-DOCTOR-*.txt')
 if($reports.Count -ne 1){throw 'Missing unique report'}
 $report=Get-Content $reports[0].FullName -Raw -Encoding utf8
+$failed=@()
 $sections=@('SYSTEM','SERVICES','ADAPTERS','NDIS','TCPIP','REGISTRY','DRIVERS','ICS','RAS','WINSOCK','WFP','WFP_EVENTS')
 foreach($s in $sections){
   if($report -notmatch "(?m)^\[$s\] UTC="){throw "Missing $s"}
@@ -73,8 +74,10 @@ foreach($s in $sections){
   $status=if($m.Value -match 'STATUS=UNKNOWN'){'UNKNOWN'}elseif($m.Value -match 'STATUS=OK'){'OK'}else{'MISSING'}
   Write-Host "SECTION $s $status"
   "SECTION $s $status"|Add-Content $log
-  if($s -in @('SYSTEM','SERVICES','ADAPTERS','NDIS','TCPIP','REGISTRY','DRIVERS','WINSOCK','WFP') -and $status -ne 'OK'){throw "Required stand collector failed: $s"}
+  if($status -ne 'OK'){ foreach($line in ($m.Value -split "`r?`n"|Where-Object {$_ -match 'STATUS=UNKNOWN'})){Write-Host "DETAIL $s $line"} }
+  if($s -in @('SYSTEM','SERVICES','ADAPTERS','NDIS','TCPIP','REGISTRY','DRIVERS','WINSOCK','WFP') -and $status -ne 'OK'){$failed+=$s}
 }
+if($failed.Count -gt 0){throw ('Required stand collectors failed: '+($failed -join ','))}
 foreach($marker in @('visible_count=','base_tcp4=True','binding_count=','active_routes_count=','IP4_','UTC_END=')){
   if(-not $report.Contains($marker)){throw "Missing evidence $marker"}
 }
