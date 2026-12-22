@@ -25,6 +25,27 @@ $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity
 Write-Host "STAND=$($os.Caption) version=$($os.Version) build=$($os.BuildNumber) elevated=$admin"
 $log=Join-Path $delivery 'STAND.txt'
 @("Windows: $($os.Caption) $($os.Version) build $($os.BuildNumber)", "commit=$env:GITHUB_SHA", "elevated=$admin","ZIP_SHA256=$hash","ZIP_BYTES=$size","ZIP extraction with Expand-Archive: PASS; EXE hash: PASS") | Set-Content $log -Encoding utf8
+# Controlled PowerShell startup probe on CI only; contains no user/network input.
+$probe=New-Object Diagnostics.ProcessStartInfo
+$probe.FileName=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$probe.Arguments='-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -Command "$ProgressPreference=''SilentlyContinue''; & ([scriptblock]::Create([Console]::In.ReadToEnd()))"'
+$probe.UseShellExecute=$false
+$probe.CreateNoWindow=$true
+$probe.RedirectStandardInput=$true
+$probe.RedirectStandardOutput=$true
+$probe.RedirectStandardError=$true
+$probe.StandardOutputEncoding=[Text.Encoding]::UTF8
+$probe.StandardErrorEncoding=[Text.Encoding]::UTF8
+$pp=[Diagnostics.Process]::Start($probe)
+$pp.StandardInput.Write("Write-Output 'CONTROL'; Write-Output 'STATUS=OK'")
+$pp.StandardInput.Close()
+$po=$pp.StandardOutput.ReadToEndAsync()
+$pe=$pp.StandardError.ReadToEndAsync()
+if(-not $pp.WaitForExit(10000)){$pp.Kill();throw 'controlled shell timeout'}
+Write-Host "CONTROL_STDOUT=$($po.Result)"
+# Raw stderr from a constant script, not from the audit. Inspect type/source.
+Write-Host "CONTROL_STDERR=$($pe.Result)"
+$pp.Dispose()
 & $app --self-test
 if($LASTEXITCODE -ne 0){throw 'self test failed'}
 'Self-test: PASS'|Add-Content $log
