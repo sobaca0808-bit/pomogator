@@ -1,0 +1,25 @@
+name: Network Doctor 0.1.0 read-only Windows stand
+on:
+  push:
+    branches:
+      - diagnostic/network-doctor-0.1.0
+    paths:
+      - 'windows/network-doctor/**'
+      - '.github/workflows/network-doctor-010.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, unpack, run and compare baseline
+        shell: powershell
+        run: .\windows\network-doctor\Stand.ps1
+      - name: Upload tested ZIP and protocol
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pomogator-Windows-Network-Doctor-0.1.0-win-x64
+          path: ${{ runner.temp }}/network-doctor/deliver/*
+          if-no-files-found: error
