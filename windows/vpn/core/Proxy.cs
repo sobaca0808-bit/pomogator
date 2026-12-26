@@ -15,7 +15,7 @@ public sealed record ProxyState(uint Flags, string Server, string Bypass, string
     internal ProxyState ForLoopback(int port) => this with { Flags = Direct | ExplicitProxy, Server = $"127.0.0.1:{port}" };
 }
 
-public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null, ProxyRecovery? Lan = null, bool Legacy = false, byte[]? RasOriginal = null, byte[]? RasInstalled = null, ProxyState? PendingAddress = null);
+public sealed record ProxyRecovery(ProxyState Before, ProxyState Applied, string? Connection = null, string? ActiveRas = null, ProxyRecovery? Lan = null, bool Legacy = false, byte[]? RasOriginal = null, byte[]? RasInstalled = null, ProxyState? PendingAddress = null, Guid? SessionId = null);
 
 public enum RestoreResult { Restored, AlreadyRestored, ChangedElsewhere }
 
@@ -101,8 +101,36 @@ public static class ProxyControl
         return TryApply(ras, plan, refresh, log);
     }
 
+    // A recovery record is an authorization to undo exactly a previous local proxy
+    // transaction, not a general-purpose settings import. Older DPAPI records have
+    // no SessionId; they still have to pass every structural and current-state check.
+    public static void ValidateRecovery(ProxyRecovery plan)
+    {
+        static int CheckPlan(ProxyRecovery item)
+        {
+            if (item.Before.InUse || item.Before.Pac.Length != 0 ||
+                (item.Before.Flags & ~(ProxyState.Direct | ProxyState.AutoDetect)) != 0 ||
+                !IPEndPoint.TryParse(item.Applied.Server, out var end) ||
+                !end.Address.Equals(IPAddress.Loopback) || end.Port == 0 ||
+                item.Applied != item.Before.ForLoopback(end.Port) ||
+                item.PendingAddress is { } pending && pending != (item.Before with { Server = item.Applied.Server }) ||
+                item.SessionId == Guid.Empty)
+                throw new VpnError("Запись восстановления прокси не подтверждает собственную безопасную транзакцию. Запись сохранена.");
+            return end.Port;
+        }
+        var port = CheckPlan(plan);
+        if (plan.Lan is { } lan)
+        {
+            if (lan.Lan != null || lan.Connection != null || lan.ActiveRas != null ||
+                lan.Legacy || lan.RasOriginal != null || lan.RasInstalled != null || lan.PendingAddress != null ||
+                lan.SessionId != plan.SessionId || CheckPlan(lan) != port)
+                throw new VpnError("Запись восстановления LAN не соответствует текущей транзакции.");
+        }
+    }
+
     public static RestoreResult RestorePair(IProxySettings primary, IProxySettings lan, ProxyRecovery plan)
     {
+        ValidateRecovery(plan);
         // Restore LAN last. A Windows connection may inherit the LAN state.
         RestoreResult a, b = RestoreResult.AlreadyRestored;
         try { a = Restore(primary, plan); }
@@ -116,6 +144,7 @@ public static class ProxyControl
 
     public static RestoreResult Restore(IProxySettings settings, ProxyRecovery recovery)
     {
+        ValidateRecovery(recovery);
         var current = settings.Read();
         if (current == recovery.Before) return RestoreResult.AlreadyRestored;
         if (current != recovery.Applied && current != recovery.PendingAddress) return RestoreResult.ChangedElsewhere;

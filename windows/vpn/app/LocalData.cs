@@ -56,13 +56,14 @@ internal sealed class SystemProxy
     internal bool HasRecovery => File.Exists(LocalData.Recovery);
 
     // Keep the existing crash-recovery mechanism armed while the owner uses Internet Properties.
-    internal ProxyRecovery BeginNativeComparison(int port, Action<string> log)
+    internal ProxyRecovery BeginNativeComparison(int port, int ownerPid, Action<string> log)
     {
+        RequireListener(port, ownerPid);
         if(active!=null || HasRecovery || AnyInUse() || WinInet.ReadEffective().InUse)
             throw new VpnError("Занят системный прокси или ожидается восстановление.");
         var name=RasProxyScope.Active() ?? throw new VpnError("Нет активного PPPoE.");
         var ras=new WinInet(name);
-        var plan=ProxyControl.Prepare(ras,port) with {Connection=name};
+        var plan=ProxyControl.Prepare(ras,port) with {Connection=name, SessionId=Guid.NewGuid()};
         if(plan.Before.Flags!=ProxyState.Direct || plan.Before.Bypass.Length!=0 || plan.Before.Server==plan.Applied.Server)
             throw new VpnError("Опыт требует отключённого прокси RAS без исключений и автонастройки.");
         var lan=new WinInet().Read();
@@ -81,8 +82,15 @@ internal sealed class SystemProxy
         return plan;
     }
 
-    internal void Enable(int port, Action<string> log)
+    private static void RequireListener(int port, int ownerPid)
     {
+        if (ownerPid <= 0 || !WindowsLifetime.OwnsLoopback(port, ownerPid))
+            throw new VpnError("Локальный вход процесса Xray не подтверждён. Системный прокси не включён.", Check.Proxy);
+    }
+
+    internal void Enable(int port, int ownerPid, Action<string> log)
+    {
+        RequireListener(port, ownerPid);
         if (active != null || HasRecovery)
             throw new VpnError("Сначала обработайте сохранённую запись восстановления прокси.");
         var connection = RasProxyScope.Active();
@@ -96,7 +104,7 @@ internal sealed class SystemProxy
         bool SameScope()
         {
             using var user=System.Security.Principal.WindowsIdentity.GetCurrent();
-            return user.User!=null && user.User.Equals(owner.User) && RasProxyScope.Active()==connection;
+            return user.User!=null && user.User.Equals(owner.User) && RasProxyScope.Active()==connection && WindowsLifetime.OwnsLoopback(port,ownerPid);
         }
         var settings = new WinInet(connection);
         void Snapshot(string stage)
@@ -115,18 +123,21 @@ internal sealed class SystemProxy
             log($"Прокси {stage} · LAN {Status(local)} · RAS {Status(ras)} · Windows {Status(effective)}");
         }
         Snapshot("до записи");
-        var recovery = ProxyControl.Prepare(settings, port) with { Connection = connection };
+        var recovery = ProxyControl.Prepare(settings, port) with { Connection = connection, SessionId = Guid.NewGuid() };
         if (connection != null)
         {
-            var local = ProxyControl.Prepare(lan, port);
+            var local = ProxyControl.Prepare(lan, port) with { SessionId = recovery.SessionId };
             if (local.Before != priorLan) throw new VpnError("Изменились параметры LAN.");
             recovery = recovery with { Lan = local };
         }
+        ProxyControl.ValidateRecovery(recovery);
+        RequireListener(port, ownerPid);
         LocalData.Save(LocalData.Recovery, recovery);
         active = recovery;
+        log("Прокси · создана запись собственной транзакции до изменения настроек.");
         if (connection == null)
         {
-            if (RasProxyScope.Active() != null || !ProxyControl.TryApply(lan, recovery, WinInet.Refresh, log))
+            if (!SameScope() || !ProxyControl.TryApply(lan, recovery, WinInet.Refresh, log))
                 throw new VpnError("Подключение изменилось или Windows не применила прокси.");
         }
         else
@@ -148,6 +159,7 @@ internal sealed class SystemProxy
                     if(settings.WriteField(recovery.Applied,false,log)!=recovery.Applied)
                         throw new VpnError("RAS принял адрес, но не подтвердил включение прокси.");
                     if(!SameScope() || lan.Read()!=priorLan) throw new VpnError("LAN изменилась во время настройки RAS.");
+                    RequireListener(port, ownerPid);
                     ProxyControl.Apply(lan,recovery.Lan!);
                     Snapshot("раздельная запись RAS и LAN");
                     return;
@@ -173,6 +185,7 @@ internal sealed class SystemProxy
                     Snapshot("после WinINet A");
                 }
                 var readback = settings.Read();
+                RequireListener(port, ownerPid);
                 if (readback == recovery.Before && ApplyDirect(recovery,log)) Snapshot("после записи профиля");
                 else if (readback == recovery.Before)
                 {
@@ -354,21 +367,44 @@ internal sealed class SystemProxy
             throw new VpnError("Не подтверждён откат записи PPPoE.");
     }
 
-    internal bool ReleaseIfChanged()
+    internal bool ReleaseIfChanged(Action<string>? log = null)
     {
         if (active == null) return false;
         var expected = active.Lan != null && active.ActiveRas != null ? active.Before : active.Applied;
         if (new WinInet(active.Connection).Read() == expected &&
             (active.Lan == null || new WinInet().Read() == active.Lan.Applied)) return false;
         // The companion scope can still belong to us. Restore it while preserving foreign settings.
-        Restore();
+        Restore(log: log);
         return true;
     }
 
-    internal RestoreResult Restore(bool fromDisk = false)
+    internal RestoreResult Restore(bool fromDisk = false, Action<string>? log = null)
     {
         var record = active ?? (fromDisk ? LocalData.Read<ProxyRecovery>(LocalData.Recovery) : null);
         if (record == null) return RestoreResult.AlreadyRestored;
+        ProxyControl.ValidateRecovery(record);
+        if (record.Connection != null && (string.IsNullOrWhiteSpace(record.Connection) || Reserved(record.Connection)) ||
+            record.ActiveRas != null && record.ActiveRas != record.Connection ||
+            (record.RasInstalled == null) != (record.RasOriginal == null) ||
+            record.RasInstalled != null && (record.Connection == null || record.Lan == null ||
+                PatchDirect(record.RasOriginal!, record.Applied.Server, record.Before) is not byte[] expected ||
+                !expected.SequenceEqual(record.RasInstalled)))
+            throw new VpnError("Не подтверждена принадлежность записи восстановления прокси. Запись сохранена.");
+        {
+            // HKCU may have been edited after a crash, independently of the cached
+            // WinINet per-connection record. Never broadcast/restore over a manual
+            // disable or replacement visible in the LAN registry.
+            var lanRecord = record.Connection == null ? record : record.Lan;
+            if (lanRecord != null && new WinInet().Read() == lanRecord.Applied)
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+                if (key?.GetValue("ProxyEnable") is not int enabled || enabled != 1 ||
+                    key.GetValue("ProxyServer") is not string server || server != lanRecord.Applied.Server)
+                    throw new VpnError("Параметры LAN изменены либо не подтверждены в реестре. Ничего не восстановлено; запись сохранена.");
+            }
+        }
+        log?.Invoke("Прокси · проверена запись восстановления; режим " + (fromDisk ? "явное восстановление" : "откат своего сеанса") + ".");
         var primary = new WinInet(record.Connection);
         RestoreResult result;
         if (record.RasInstalled != null)
@@ -384,9 +420,9 @@ internal sealed class SystemProxy
         {
             if (record.PendingAddress is { } pending && !record.Legacy && record.Connection!=null)
             {
-                if (primary.Read()==record.Applied && primary.WriteField(pending,false,_=>{})!=pending)
+                if (primary.Read()==record.Applied && primary.WriteField(pending,false,log ?? (_=>{}))!=pending)
                     throw new VpnError("Не подтверждено отключение прокси RAS.");
-                if (primary.Read()==pending && primary.WriteField(record.Before,true,_=>{})!=record.Before)
+                if (primary.Read()==pending && primary.WriteField(record.Before,true,log ?? (_=>{}))!=record.Before)
                     throw new VpnError("Не подтверждён возврат адреса RAS.");
             }
             if (record.Legacy && primary.Read() == record.Applied)

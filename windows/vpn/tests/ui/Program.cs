@@ -10,6 +10,16 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--proxy-lifecycle")
+        {
+            ProxyLifecycleStand.Run(Path.GetFullPath(args[1])).GetAwaiter().GetResult();
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--proxy-crash")
+        {
+            ProxyLifecycleStand.CrashChild(Path.GetFullPath(args[1]));
+            return;
+        }
         Assert(!SharingProbe.PreferTunnel(true, SharingState.Active), "Preserve ICS");
         Assert(!SharingProbe.PreferTunnel(true, SharingState.Unknown), "Unknown ICS");
         Assert(SharingProbe.PreferTunnel(true, SharingState.Off), "Auto TUN");

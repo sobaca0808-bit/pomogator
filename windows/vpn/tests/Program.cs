@@ -467,10 +467,12 @@ if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("POMOGATOR
     Assert(!nativeProxy.Active && !nativeProxy.HasRecovery);
     for (int round = 0; round < 10; round++)
     {
-        int selected = Xray.FreePort();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int selected = ((IPEndPoint)listener.LocalEndpoint).Port;
         try
         {
-            nativeProxy.Enable(selected, Console.WriteLine);
+            nativeProxy.Enable(selected, Environment.ProcessId, Console.WriteLine);
             Assert(nativeProxy.Active && nativeProxy.HasRecovery && !nativeProxy.ScopeChanged);
             using var checkedClient = SystemProxy.Client(selected);
             Assert(!nativeProxy.ReleaseIfChanged());
@@ -888,7 +890,7 @@ if (!string.IsNullOrWhiteSpace(executable))
             var prior=new WinInet().Read();
             var sys=new SystemProxy();
             try {
-                sys.Enable(port,Console.WriteLine);
+                sys.Enable(port,node.ProcessId,Console.WriteLine);
                 await SystemProxy.CheckIndependent(port,node.ProcessId,Console.WriteLine,limit.Token);
             }
             finally { if(sys.Active) sys.Restore(); }
@@ -997,7 +999,7 @@ if (!string.IsNullOrWhiteSpace(executable))
             Assert(!system.HasRecovery && !state.InUse);
             try
             {
-                system.Enable(portProbe, _ => {});
+                system.Enable(portProbe, clientCore.ProcessId, _ => {});
                 var selectedProxy = WinInet.SessionProxy(portProbe);
                 var target = new Uri($"https://198.51.100.77:{destinationPort}/fixture");
                 Assert(selectedProxy.GetProxy(target) == new Uri($"http://127.0.0.1:{portProbe}/"));

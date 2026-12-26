@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.11 · TAP / Wintun · VLESS";
+        Title = "ПОМОГАТОР VPN 0.4.12 · TAP / Wintun · VLESS";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -75,10 +75,10 @@ public partial class MainWindow : Window
             if (ProfilesList.Count != 0) Servers.SelectedIndex = 0;
         }
         catch { ReportProblem("Не удалось расшифровать список серверов. Существующий файл сохранён."); }
-        if (proxy.HasRecovery && MessageBox.Show(this,
-            "Есть запись предыдущего сеанса. Восстановить исходный системный прокси, если текущие параметры всё ещё совпадают с настройками ПОМОГАТОР?",
-            Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
-            RestoreProxy(fromDisk: true);
+        // Opening the UI (including autostart in tray) must not apply any proxy
+        // recovery or refresh. Recovery is an explicit, separate user action.
+        if (proxy.HasRecovery)
+            AddLog("Сохранена запись предыдущего прокси. При запуске настройки не менялись. Для проверки выберите «Восстановить прокси».");
         if (File.Exists(LocalData.TunRecovery))
         {
             try
@@ -194,7 +194,16 @@ public partial class MainWindow : Window
             ReportProblem("Автовосстановление уже выполнялось. Сохраните отчёт или выберите другой режим вручную.");
             return;
         }
-        if (proxy.HasRecovery && !RestoreProxy(true)) return;
+        if (proxy.HasRecovery)
+        {
+            if (MessageBox.Show(this,
+                "Проверить и восстановить только подтверждённые настройки собственного предыдущего сеанса? Подключение VPN не будет запускаться.",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (RestoreProxy(true))
+                Detail.Text = "Проверка восстановления прокси завершена. Для VPN нажмите «Подключиться» отдельно.";
+            Render();
+            return;
+        }
         if (File.Exists(LocalData.TunRecovery))
         {
             busy = true;
@@ -260,13 +269,14 @@ public partial class MainWindow : Window
             Phase.Disconnecting => "Отключение…", Phase.Error => "Повторить попытку", _ => "Подключиться"
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
-        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null;
+        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null && !proxy.HasRecovery;
         RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
         Servers.IsEnabled = Modes.IsEnabled = UseWintun.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
             ? "Для смены режима сначала отключите VPN."
+            : proxy.HasRecovery ? "Есть запись восстановления прокси. Настройки не изменены. Нажмите «Восстановить прокси»."
             : File.Exists(LocalData.TunRecovery) ? "Ожидается восстановление предыдущего TUN. Перезапустите приложение для проверки."
             : !TunWindows.SupportsWindows ? "Для TUN нужна Windows 10 22H2 x64 или новее." : "";
 
@@ -274,6 +284,7 @@ public partial class MainWindow : Window
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
+        Repair.Content = !connected && proxy.HasRecovery ? "Восстановить прокси" : "Исправить автоматически";
         Repair.IsEnabled = !exampleWindow && !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification && !exampleWindow;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
@@ -294,7 +305,7 @@ public partial class MainWindow : Window
         TrafficCheck.Text = exampleWindow ? "example.com: HTTPS и поток TUN подтверждены; исходные проверки см. в журнале." : tunBaselinePassed && (tun != null || tunEnd != null || startingTun)
             ? "HTTPS через VLESS до TUN: ✓  ·  " + CheckText("HTTPS через TUN", Check.Https)
             : CheckText("HTTPS через VLESS", Check.Https);
-        SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active ? "требует проверки" : "выключен");
+        SystemCheck.Text = "Системный прокси: " + (systemCheckFailed ? "проверка не пройдена" : Connection.SystemProxy ? "включён" : proxy.Active || proxy.HasRecovery ? "требует проверки" : "не управляется ПОМОГАТОР");
         TunCheck.Text = tunStatus;
         ExternalCheck.Text = ipStatus;
         CheckedAt.Text = (lastCheck ?? Connection.ConnectedAt) is { } stamp ? "Последняя проверка: " + stamp.ToLocalTime().ToString("HH:mm:ss") : "Проверок ещё не было.";
@@ -314,7 +325,7 @@ public partial class MainWindow : Window
     private void CompareNative(int port)
     {
         var before=new WinInet().Read();
-        var plan=proxy.BeginNativeComparison(port,AddLog);
+        var plan=proxy.BeginNativeComparison(port,core!.ProcessId,AddLog);
         var process=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"rundll32.exe"))
             {UseShellExecute=false};
         process.ArgumentList.Add(Path.Combine(Environment.SystemDirectory,"shell32.dll")+",Control_RunDLL");
@@ -660,14 +671,18 @@ public partial class MainWindow : Window
                 applyingSystem = true;
                 Detail.Text = "Применяем и проверяем настройки WinINet…";
                 if(sender==RasLab) CompareNative(checkPort);
-                else await Task.Run(() => proxy.Enable(checkPort, line => Dispatcher.Invoke(() => AddLog(line))));
+                else
+                {
+                    var ownerPid = core.ProcessId;
+                    await Task.Run(() => proxy.Enable(checkPort, ownerPid, line => Dispatcher.Invoke(() => AddLog(line))));
+                }
                 source.Token.ThrowIfCancellationRequested();
                 if (proxy.ScopeChanged) throw new VpnError("PPPoE изменилось во время применения прокси.");
                 Detail.Text = "Проверяем HTTPS через системный прокси Windows…";
                 await SystemProxy.CheckIndependent(checkPort,core.ProcessId,AddLog,source.Token);
                 await SystemProxy.VerifyAsync(checkPort, source.Token);
                 source.Token.ThrowIfCancellationRequested();
-                if (proxy.ScopeChanged || proxy.ReleaseIfChanged())
+                if (proxy.ScopeChanged || proxy.ReleaseIfChanged(AddLog))
                     throw new VpnError("Windows изменила параметры после HTTPS-проверки.");
                 AddLog("Windows подтвердила адрес системного прокси. HTTPS проверен через выбранный прокси. Настройки Chrome проверяются отдельно.");
             }
@@ -945,7 +960,7 @@ public partial class MainWindow : Window
         if (!fromDisk && !proxy.Active) return true;
         try
         {
-            var result = proxy.Restore(fromDisk);
+            var result = proxy.Restore(fromDisk, AddLog);
             AddLog(result switch {
                 RestoreResult.Restored => "Исходный системный прокси восстановлен.",
                 RestoreResult.ChangedElsewhere => "Системный прокси изменён извне. Текущие настройки сохранены.",
@@ -1007,7 +1022,7 @@ public partial class MainWindow : Window
                 Stop(true, "Активное подключение Windows изменилось. Подключитесь заново для проверки системного прокси.");
                 return;
             }
-            if (proxy.ReleaseIfChanged())
+            if (proxy.ReleaseIfChanged(AddLog))
             {
                 Stop(true, "Системный прокси изменён другой программой. Её настройки сохранены.");
                 return;
@@ -1346,7 +1361,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.11", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { "ПОМОГАТОР VPN 0.4.12", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();
