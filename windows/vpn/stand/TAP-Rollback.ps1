@@ -80,7 +80,7 @@ function WfpSnapshot([string]$stage,[int]$index) {
 function WfpEvents([string]$stage) {
     $raw=Join-Path $env:RUNNER_TEMP ("wfp004-events-"+[guid]::NewGuid().ToString('N')+".xml")
     try {
-        & netsh.exe wfp show netevents "file=$raw" protocol=6 remoteaddr=198.51.100.10 | Out-Null
+        & netsh.exe wfp show netevents "file=$raw" protocol=6 ("remoteaddr="+$wfpFlow[3]) | Out-Null
         if($LASTEXITCODE -ne 0 -or !(Test-Path $raw)){throw 'netevents unavailable'}
         [xml]$x=Get-Content -LiteralPath $raw -Raw
         $nodes=@($x.SelectNodes("//*[local-name()='header']/.."))
@@ -103,7 +103,7 @@ function WfpEvents([string]$stage) {
             $image=WfpText $h ".//*[local-name()='appId']/*[local-name()='asString']"
             # The image is kept private. Do not equate PID with ownership.
             $imageMatch=if($image){$image.Replace('.','') -match '(?i)pomogatorvpnexe'}else{'UNKNOWN'}
-            if($stage -eq 'before_rollback' -and $id -match '^\d+$'){
+            if($stage -in @('before_rollback','outside_active') -and $id -match '^\d+$'){
                 & "$root/wfp004-reader.exe" id $id | ForEach-Object {
                     Write-PmtNote "$_ stage=event_lookup"
                     if($_ -match '^WFP004_NATIVE_FILTER id=(\d+) name=(.*?) layer=(\{[^}]+\})'){
@@ -118,8 +118,46 @@ function WfpEvents([string]$stage) {
     }catch{Write-PmtNote "WFP004_EVENTS_UNKNOWN stage=$stage error=$($_.Exception.GetType().Name)"}
     finally{Remove-Item -LiteralPath $raw -ErrorAction SilentlyContinue}
 }
+
+# Harmless TCP-only canary; no HTTP payload, no proxy, no route changes.
+# Bound to the physical default-route NIC and IP_UNICAST_IF. Same endpoint
+# before/during/after; a timeout alone is not evidence of WFP.
+$outsideIP=$null;$outsideIndex=0;$outsideSource=$null;$outsideProved=$false;$denyProved=$false
+function OutsideInit {
+    $script:outsideIP=([Net.Dns]::GetHostAddresses('api.github.com') | Where-Object AddressFamily -eq InterNetwork | Select-Object -First 1).ToString()
+    $rt=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore | Sort-Object RouteMetric | Select-Object -First 1
+    $script:outsideIndex=[int]$rt.InterfaceIndex
+    $script:outsideSource=(Get-NetIPAddress -InterfaceIndex $outsideIndex -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'} | Select-Object -First 1).IPAddress
+    if(!$outsideIP -or !$outsideIndex -or !$outsideSource){throw 'No physical canary route'}
+}
+function OutsideProbe([string]$stage) {
+    $sock=[Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,[Net.Sockets.SocketType]::Stream,[Net.Sockets.ProtocolType]::Tcp)
+    $localPort=0;$result='UNKNOWN';$savedFlow=$script:wfpFlow
+    try {
+        $sock.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP,[Net.Sockets.SocketOptionName]31,[Net.IPAddress]::HostToNetworkOrder([int]$outsideIndex))
+        $sock.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Parse($outsideSource),0))
+        $localPort=$sock.LocalEndPoint.Port
+        $ar=$sock.BeginConnect([Net.IPAddress]::Parse($outsideIP),443,$null,$null)
+        if($ar.AsyncWaitHandle.WaitOne(4000)){
+            try{$sock.EndConnect($ar);$result='CONNECTED'}catch{$result='SOCKET_ERROR'}
+        }else{$result='TIMEOUT'}
+    }catch{if($localPort -gt 0){$result='SOCKET_ERROR'}else{throw}}
+    finally{$sock.Dispose()}
+    Write-PmtNote "WFP005_OUTSIDE stage=$stage if=$outsideIndex port=$localPort result=$result (TCP only; forced physical interface)"
+    if($stage -eq 'active'){
+        $script:wfpFlow=@([string]$PID,$outsideSource,[string]$localPort,$outsideIP,'443',[string]$outsideIndex)
+        try{
+            WfpEvents 'outside_active'
+            $match=@(Get-Content -LiteralPath $protocol | Where-Object {$_ -match "WFP004_EVENT stage=outside_active .*tuple_match=True .*local_port=$localPort remote_port=443 .*CLASSIFY_DROP" -and $_ -match 'map=Xray TUN: (non-peer default deny|block allexceptlan)\|'})
+            $script:outsideProved=$result -ne 'CONNECTED' -and $match.Count -gt 0 -and $localPort -gt 0
+            Write-PmtNote "WFP005_OUTSIDE_XRAY_DROP=$outsideProved"
+        }finally{$script:wfpFlow=$savedFlow}
+    }
+    return $result
+}
+
 function WfpExercise {
-    if($env:GITHUB_ACTIONS -ne 'true' -or $wfpMode -notin @('baseline','policy')){throw 'Not disposable WFP stand'}
+    if($env:GITHUB_ACTIONS -ne 'true' -or $wfpMode -notin @('baseline','policy','deny')){throw 'Not disposable WFP stand'}
     $server=Join-Path $out 'WFP-SERVER-READY.txt'
     $deadline=[DateTime]::UtcNow.AddSeconds(65)
     while(!$p.HasExited -and !(Test-Path $server) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 100}
@@ -130,15 +168,19 @@ function WfpExercise {
         $conn=@(Get-NetTCPConnection -OwningProcess $p.Id -LocalAddress $wfpFlow[1] -LocalPort ([int]$wfpFlow[2]) -RemoteAddress $wfpFlow[3] -RemotePort 443 -State Established -ErrorAction Stop)
         if($conn.Count -ne 1){throw 'established tuple not unique'}
         Write-PmtNote "WFP004_FLOW pid=$($p.Id) local=$($wfpFlow[1]):$($wfpFlow[2]) remote=$($wfpFlow[3]):443 if=$index state=Established"
-        if($wfpMode -eq 'policy'){
+        if($wfpMode -eq 'policy'){$null=OutsideProbe 'active'}
+        if($wfpMode -in @('policy','deny')){
             # Restrict only the exact fixture executable, on a distinct unused
             # documentation address and port. No existing rule is changed.
             $script:wfpRule='PMT-WFP004-'+[guid]::NewGuid().ToString('N')
             $start=[DateTimeOffset]::UtcNow.ToString('o');$q=[Diagnostics.Stopwatch]::GetTimestamp()
-            New-NetFirewallRule -Name $wfpRule -DisplayName $wfpRule -Direction Outbound -Action Block -Program (Resolve-Path "$root/ui-kit/PomogatorVpn.exe").Path -Protocol TCP -RemoteAddress 192.0.2.254 -RemotePort 9 -Profile Any -ErrorAction Stop | Out-Null
+            $params=@{Name=$wfpRule;DisplayName=$wfpRule;Direction='Outbound';Action='Block';Program=(Resolve-Path "$root/ui-kit/PomogatorVpn.exe").Path;Protocol='TCP';Profile='Any';ErrorAction='Stop'}
+            if($wfpMode -eq 'deny'){$params.RemoteAddress=$wfpFlow[3];$params.RemotePort=443;$params.LocalAddress=$wfpFlow[1];$params.LocalPort=[int]$wfpFlow[2]}
+            else{$params.RemoteAddress='192.0.2.254';$params.RemotePort=9}
+            New-NetFirewallRule @params | Out-Null
             $rule=Get-NetFirewallRule -Name $wfpRule -ErrorAction Stop
             if($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True'){throw 'test rule verification'}
-            Write-PmtNote "WFP004_POLICY_ADDED start=$start qpc_start=$q end=$([DateTimeOffset]::UtcNow.ToString('o')) qpc_end=$([Diagnostics.Stopwatch]::GetTimestamp()) scope=unrelated_documentation_tuple block_only"
+            Write-PmtNote "WFP004_POLICY_ADDED start=$start qpc_start=$q end=$([DateTimeOffset]::UtcNow.ToString('o')) qpc_end=$([Diagnostics.Stopwatch]::GetTimestamp()) scope=$wfpMode block_only"
         }else{Write-PmtNote 'WFP004_POLICY_NOT_CHANGED'}
     }catch{Write-PmtNote "WFP004_CONTROL_UNKNOWN $($_.Exception.GetType().Name)"}
     finally{
@@ -150,6 +192,11 @@ function WfpExercise {
         while(!$p.HasExited -and !(Test-Path $done) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 100}
         if(!(Test-Path $done)){Write-PmtNote 'WFP004_UNKNOWN result checkpoint missing'}
         WfpEvents 'before_rollback'
+        if($wfpMode -eq 'deny'){
+            $lines=Get-Content -LiteralPath $protocol
+            $script:denyProved=@($lines | Where-Object {$_ -match 'WFP004_EVENT stage=before_rollback .*tuple_match=True .*type=FWPM_NET_EVENT_TYPE_PUBLIC_CLASSIFY_DROP' -and $_ -match ('map='+[regex]::Escape($wfpRule)+'\|')}).Count -gt 0
+            Write-PmtNote "WFP005_FOREIGN_EXACT_RULE_DROP=$denyProved"
+        }
     }finally{
         try{
             if($wfpRule){
@@ -226,6 +273,7 @@ try {
     $env:PMT_AB_FOREIGN_PNP=$foreignId
     $env:PMT_AB_ROLLBACK_MODE=$Scenario
     $env:PMT_AB_ROLLBACK_GATE=$out
+    if($wfpMode -eq 'policy'){OutsideInit; if((OutsideProbe 'before') -ne 'CONNECTED'){throw 'Physical canary before failed'}}
     Write-PmtNote 'B launch count 1; A_NOT_RUN'
     $p=Start-Process -FilePath "$root/ui-kit/PomogatorVpn.exe" -ArgumentList @('--ab-ui',('"{0}"' -f $out)) -WorkingDirectory "$root/ui-kit" -PassThru
     $limit=[DateTime]::UtcNow.AddSeconds(115)
@@ -253,7 +301,7 @@ try {
     if($gateProved -and $wfpMode){WfpExercise}
     if(!$p.WaitForExit(170000)){throw 'UI fixture exceeded deadline; no second B; network state not confirmed'}
     Write-PmtNote "UI_EXIT=$($p.ExitCode)"
-    if($wfpMode){WfpEvents "after_rollback"; if(Test-Path "$out/WFP-TIMING.txt"){Get-Content "$out/WFP-TIMING.txt" | Write-Host}}
+    if($wfpMode -and $wfpFlow){WfpEvents "after_rollback"; if(Test-Path "$out/WFP-TIMING.txt"){Get-Content "$out/WFP-TIMING.txt" | Write-Host}}
     $after=Get-PmtNetworkSnapshot
     Save-PmtNetworkSnapshot 'after' $after
     $r=Compare-PmtSnapshotRows -Name ROUTES -Before $before.routes -After $after.routes
@@ -288,6 +336,8 @@ try {
     Write-PmtNote "SELECTED_DEVICE=$expected PROVED=$deviceProved"
     Write-PmtNote "GVisor_TCP_SELECTED=$stackProved"
     $pass=$deviceProved -and $stackProved -and $gateProved -and $scenarioProved -and $appRestore -and $ordinary -and $saved -and $repeat -and $foreignRejected -and $missingRejected -and $foreignPreserved -and $r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0 -and $p.ExitCode -eq 0
+    if($wfpMode -eq 'policy'){$afterOutside=(OutsideProbe 'after') -eq 'CONNECTED';$pass=$pass -and $outsideProved -and $afterOutside;Write-PmtNote "WFP005_OUTSIDE_AFTER=$afterOutside"}
+    if($wfpMode -eq 'deny'){$pass=$pass -and $denyProved -and ((Get-Content "$out/WFP-TIMING.txt" -Raw) -match 'READ_ERROR .*WinSock 1005[34]')}
     Write-PmtNote "SCENARIO_PROVED=$scenarioProved INDEPENDENT_RESTORE=$($r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0) ACCEPTED=$pass"
     Get-ChildItem $out -Filter '*.txt' | Where-Object {$_.Name -in @('B.txt','AB-summary.txt','NETWORK-ROLLBACK.txt')} | ForEach-Object {Write-Host "== $($_.Name) ==";Get-Content -LiteralPath $_.FullName}
     if(!$pass){throw 'Rollback or required proof not confirmed; no package'}

@@ -41,7 +41,7 @@ internal static class TunAbFixture
             await Task.Delay(100,limit.Token);
     }
 
-    internal static bool Wfp004 => Environment.GetEnvironmentVariable("PMT_WFP004") is "baseline" or "policy";
+    internal static bool Wfp004 => Environment.GetEnvironmentVariable("PMT_WFP004") is "baseline" or "policy" or "deny";
     private static string WfpPath(string name) => Path.Combine(Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_GATE")!,name);
     internal static string WfpStamp(string stage) => $"{stage} utc={DateTimeOffset.UtcNow:O} qpc={System.Diagnostics.Stopwatch.GetTimestamp()} hz={System.Diagnostics.Stopwatch.Frequency}";
     internal static void WfpWrite(string name,string line) => File.WriteAllText(WfpPath(name),line);
@@ -94,12 +94,12 @@ internal static class TunAbFixture
                 }
             }
             note($"WFP004_READ pass={pass} port={local.Port}");
-            return pass;
+            return pass && Environment.GetEnvironmentVariable("PMT_WFP004")!="deny";
         }catch(Exception e){
             var stamp=WfpStamp("PROBE_ERROR");
             File.AppendAllText(WfpPath("WFP-TIMING.txt"),stamp+$" stage={stage} type={e.GetType().Name}"+Environment.NewLine);
             note($"WFP004_READ failed stage={stage} type={e.GetType().Name}");
-            return false;
+            return Environment.GetEnvironmentVariable("PMT_WFP004")=="deny" && stage=="read" && e is IOException && e.InnerException is SocketException se && se.NativeErrorCode is 10054 or 10053;
         }finally{
             WfpWrite("WFP-RESULT.txt",WfpStamp("PROBE_FINISHED"));
             using var wait=new CancellationTokenSource(TimeSpan.FromSeconds(20));

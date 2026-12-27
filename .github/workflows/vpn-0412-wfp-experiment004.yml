@@ -1,4 +1,4 @@
-name: 0.4.12 WFP experiment 004 candidate
+name: 0.4.12 WFP experiment 005 protection and rollback
 on:
   push:
     branches: [test/0412-wfp-experiment-004]
@@ -11,8 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { trial: baseline, scenario: normal }
           - { trial: policy, scenario: normal }
+          - { trial: deny, scenario: normal }
+          - { trial: fault, scenario: fault }
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -126,13 +127,14 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $env:PMT_AB_WINTUN_FALLBACK='0'
-          $env:PMT_WFP004='${{ matrix.trial }}'
+          if('${{ matrix.trial }}' -eq 'fault'){Remove-Item Env:\PMT_WFP004 -ErrorAction SilentlyContinue}else{$env:PMT_WFP004='${{ matrix.trial }}'}
           & windows/vpn/stand/TAP-Rollback.ps1 -Scenario '${{ matrix.scenario }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wfp-004-${{ matrix.trial }}
+          name: wfp-005-${{ matrix.trial }}
           path: |
+            delivery-report/defender-status.json
             TAP-INSTALL-REPORT.txt
             ab-results/NETWORK-ROLLBACK.txt
             ab-results/B.txt
