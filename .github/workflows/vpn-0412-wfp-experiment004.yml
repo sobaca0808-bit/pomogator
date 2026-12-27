@@ -54,8 +54,9 @@ jobs:
           $ErrorActionPreference='Stop'
           $vs=& "$([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if(!$vs){throw 'Windows SDK C++ compiler unavailable'}
-          $bat=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd.exe /d /s /c ('""'+$bat+'" && cl.exe /nologo /EHsc windows\vpn\stand\Wfp004Reader.cpp /Fe:wfp004-reader.exe"')
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          & cl.exe /nologo /EHsc windows\vpn\stand\Wfp004Reader.cpp /Fe:wfp004-reader.exe
           if($LASTEXITCODE -ne 0 -or !(Test-Path wfp004-reader.exe)){throw 'WFP reader build failed'}
       - name: Verify active protection
         shell: pwsh
