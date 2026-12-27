@@ -6,7 +6,7 @@
 #include <objbase.h>
 #include <initguid.h>
 #include <fwpmu.h>
-#include <netioapi.h>
+#include <iphlpapi.h>
 #include <iostream>
 #include <string>
 #include <cwchar>
