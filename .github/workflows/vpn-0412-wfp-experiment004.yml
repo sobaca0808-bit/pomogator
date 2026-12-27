@@ -1,4 +1,4 @@
-name: 0.4.12 WFP experiment 004
+name: 0.4.12 WFP experiment 004 candidate
 on:
   push:
     branches: [test/0412-wfp-experiment-004]
@@ -11,9 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { trial: baseline, scenario: normal }
           - { trial: policy, scenario: normal }
     runs-on: windows-2022
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,6 +22,30 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.428
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Build scoped candidate from exact archived native source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CGO_ENABLED: '0'
+          GOOS: windows
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/17412869425/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile exact-source.zip
+          python windows/vpn/stand/Apply-Wfp004.py exact-source.zip
+          Set-Location native-build/xray-tun
+          gofmt -w proxy/tun/tun_windows_wfp.go proxy/tun/wfp004_candidate_windows_test.go
+          go test -mod=readonly ./proxy/tun -run '^TestPmtInboundReauthScope$' -v -timeout 90s
+          New-Item ../../engine-output -ItemType Directory -Force | Out-Null
+          go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X github.com/xtls/xray-core/core.build=PMT-WFP004-candidate -s -w -buildid=" -o ../../engine-output/xray-tun.exe ./main
+          & ../../engine-output/xray-tun.exe version
+          Get-FileHash ../../engine-output/xray-tun.exe
       - name: Fetch unchanged 0.4.10 ZIP and official signed MSI
         shell: pwsh
         env:
@@ -37,7 +62,7 @@ jobs:
           $sig=Get-AuthenticodeSignature -LiteralPath $msi
           Write-Host "MSI_SHA=$hash AUTHENTICODE=$($sig.Status) PUBLISHER=$($sig.SignerCertificate.Subject)"
           if($hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\.,'){throw 'Official package trust gate'}
-      - name: Build only managed UI and helper; retain original Xray and Wintun
+      - name: Build managed UI and replace only TUN engine
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -47,7 +72,9 @@ jobs:
           Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
           New-Item ui-kit/drivers -ItemType Directory | Out-Null
           Copy-Item driver-download/*.msi ui-kit/drivers/
-          if((Get-FileHash base-kit/xray-tun.exe).Hash -ne (Get-FileHash ui-kit/xray-tun.exe).Hash){throw 'Native engine changed'}
+          Copy-Item engine-output/xray-tun.exe ui-kit/ -Force
+          foreach($f in @('xray.exe','wintun.dll')){if((Get-FileHash (Join-Path base-kit $f)).Hash -ne (Get-FileHash (Join-Path ui-kit $f)).Hash){throw "Unintended component change: $f"}}
+          if((Get-FileHash base-kit/xray-tun.exe).Hash -eq (Get-FileHash ui-kit/xray-tun.exe).Hash){throw 'Candidate not installed'}
       - name: Build read-only native WFP SDK reader
         shell: pwsh
         run: |
