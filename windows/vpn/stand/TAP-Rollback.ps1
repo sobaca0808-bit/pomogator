@@ -54,6 +54,135 @@ function Compare-PmtSnapshotRows([string]$Name,[string[]]$Before,[string[]]$Afte
     if(!$Quiet){Write-PmtNote "$Name MATCH=$same BEFORE=$(@($Before).Count) AFTER=$(@($After).Count) REMOVED=$removed ADDED=$added"}
     return $same
 }
+
+# Experiment 004: only on disposable Windows CI. No audit or firewall profile changes.
+$wfpMode=$env:PMT_WFP004
+$wfpRule=$null
+$wfpBeforeIds=@()
+$wfpFlow=$null
+$wfpFilterMap=@{}
+function WfpText($node,[string]$path) {
+    $v=$node.SelectSingleNode($path)
+    if($null -eq $v){return $null}
+    return $v.InnerText
+}
+function WfpSnapshot([string]$stage,[int]$index) {
+    $raw=Join-Path $env:RUNNER_TEMP ("wfp004-"+[guid]::NewGuid().ToString('N')+".xml")
+    try {
+        $begin=[DateTimeOffset]::UtcNow.ToString('o')
+        & netsh.exe wfp show state "file=$raw" | Out-Null
+        if($LASTEXITCODE -ne 0 -or !(Test-Path $raw)){throw 'state unavailable'}
+        [xml]$x=Get-Content -LiteralPath $raw -Raw
+        $ad=@(Get-NetAdapter -IncludeHidden | Where-Object ifIndex -eq $index)
+        $luid=if($ad.Count -eq 1){[string]$ad[0].NetLuid}else{'UNKNOWN'}
+        $matches=0
+        $count=0
+        foreach($f in $x.SelectNodes("//*[local-name()='filterId']/..")){
+            $name=WfpText $f "./*[local-name()='displayData']/*[local-name()='name']"
+            if(!$name -or !$name.StartsWith('Xray TUN:')){continue}
+            $id=WfpText $f "./*[local-name()='filterId']"
+            $layer=WfpText $f "./*[local-name()='layerKey']"
+            $act=WfpText $f "./*[local-name()='action']/*[local-name()='type']"
+            $weight=WfpText $f "./*[local-name()='weight']/*[local-name()='uint8']"
+            $wfpFilterMap[[string]$id]="$name|$layer"
+            $conditions=@()
+            foreach($c in $f.SelectNodes("./*[local-name()='filterCondition']/*")){
+                $key=WfpText $c "./*[local-name()='fieldKey']"
+                if($key -match 'INTERFACE' -or $key -match 'FLAGS|REAUTH'){
+                    $v=WfpText $c "./*[local-name()='conditionValue']/*[local-name()='uint64' or local-name()='uint32' or local-name()='uint16' or local-name()='uint8']"
+                    $mt=WfpText $c "./*[local-name()='matchType']"
+                    $conditions+=("$key=$v ($mt)")
+                }
+            }
+            if($layer -eq 'FWPM_LAYER_ALE_AUTH_CONNECT_V4' -and $name -in @('Xray TUN: permit through the TUN','Xray TUN: non-peer default deny','Xray TUN: peer default deny')){
+                Write-PmtNote "WFP004_FILTER stage=$stage id=$id name=$name layer=$layer action=$act weight=$weight conditions=$($conditions -join ';')"
+                if($name -eq 'Xray TUN: permit through the TUN'){
+                    $count++
+                    if($luid -ne 'UNKNOWN' -and $conditions -contains "FWPM_CONDITION_IP_LOCAL_INTERFACE=$luid (FWP_MATCH_EQUAL)" -and $conditions -contains "FWPM_CONDITION_IP_NEXTHOP_INTERFACE=$luid (FWP_MATCH_EQUAL)"){$matches++}
+                }
+            }
+        }
+        Write-PmtNote "WFP004_LUID stage=$stage if=$index luid=$luid permits=$count matching_both=$matches begin=$begin end=$([DateTimeOffset]::UtcNow.ToString('o'))"
+    }catch{Write-PmtNote "WFP004_STATE_UNKNOWN stage=$stage error=$($_.Exception.GetType().Name)"}
+    finally{Remove-Item -LiteralPath $raw -ErrorAction SilentlyContinue}
+}
+function WfpEvents([string]$stage) {
+    $raw=Join-Path $env:RUNNER_TEMP ("wfp004-events-"+[guid]::NewGuid().ToString('N')+".xml")
+    try {
+        & netsh.exe wfp show netevents "file=$raw" protocol=6 remoteaddr=198.51.100.10 | Out-Null
+        if($LASTEXITCODE -ne 0 -or !(Test-Path $raw)){throw 'netevents unavailable'}
+        [xml]$x=Get-Content -LiteralPath $raw -Raw
+        $nodes=@($x.SelectNodes("//*[local-name()='header']/.."))
+        $found=0;$unmapped=0
+        foreach($e in $nodes){
+            $h=$e.SelectSingleNode("./*[local-name()='header']")
+            $local=WfpText $h "./*[local-name()='localAddrV4' or local-name()='localAddr']"
+            $remote=WfpText $h "./*[local-name()='remoteAddrV4' or local-name()='remoteAddr']"
+            $lp=WfpText $h "./*[local-name()='localPort']"
+            $rp=WfpText $h "./*[local-name()='remotePort']"
+            if(!$lp -or !$rp -or !$local -or !$remote){$unmapped++;continue}
+            if($null -eq $wfpFlow -or $local -ne $wfpFlow[1] -or $remote -ne $wfpFlow[3] -or $lp -ne $wfpFlow[2] -or $rp -ne $wfpFlow[4]){continue}
+            $found++
+            $type=WfpText $e "./*[local-name()='type']"
+            $at=WfpText $h "./*[local-name()='timeStamp' or local-name()='timestamp']"
+            $id=WfpText $e ".//*[local-name()='filterId']"
+            $reason=WfpText $e ".//*[local-name()='reauthReason']"
+            $layer=WfpText $e ".//*[local-name()='layerId']"
+            $direction=WfpText $e ".//*[local-name()='msFwpDirection' or local-name()='direction']"
+            $image=WfpText $h ".//*[local-name()='appId']/*[local-name()='asString']"
+            # The image is kept private. Do not equate PID with ownership.
+            $imageMatch=if($image){$image.Replace('.','') -match '(?i)pomogatorvpnexe'}else{'UNKNOWN'}
+            $mapped=if($id -and $wfpFilterMap.ContainsKey($id)){$wfpFilterMap[$id]}else{'UNKNOWN'}
+            Write-PmtNote "WFP004_EVENT stage=$stage utc=$at tuple_match=True image_name_hint=$imageMatch local_port=$lp remote_port=$rp type=$type filter=$id map=$mapped layer=$layer direction=$direction reauth_reason=$reason"
+        }
+        Write-PmtNote "WFP004_EVENTS stage=$stage records=$($nodes.Count) tuple_matches=$found unparsed=$unmapped loss=UNKNOWN (bounded Windows buffer)"
+    }catch{Write-PmtNote "WFP004_EVENTS_UNKNOWN stage=$stage error=$($_.Exception.GetType().Name)"}
+    finally{Remove-Item -LiteralPath $raw -ErrorAction SilentlyContinue}
+}
+function WfpExercise {
+    if($env:GITHUB_ACTIONS -ne 'true' -or $wfpMode -notin @('baseline','policy')){throw 'Not disposable WFP stand'}
+    $server=Join-Path $out 'WFP-SERVER-READY.txt'
+    $deadline=[DateTime]::UtcNow.AddSeconds(65)
+    while(!$p.HasExited -and !(Test-Path $server) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 100}
+    if(!(Test-Path $server)){Write-PmtNote 'WFP004_UNKNOWN server checkpoint missing';return}
+    try {
+        $script:wfpFlow=(Get-Content (Join-Path $out 'WFP-FLOW.txt') -Raw).Trim().Split('|')
+        if($wfpFlow.Count -ne 6 -or $wfpFlow[0] -ne [string]$p.Id -or $wfpFlow[1] -ne '198.18.240.1' -or $wfpFlow[3] -ne '198.51.100.10' -or $wfpFlow[4] -ne '443' -or $wfpFlow[5] -ne [string]$index){throw 'tuple mismatch'}
+        $conn=@(Get-NetTCPConnection -OwningProcess $p.Id -LocalAddress $wfpFlow[1] -LocalPort ([int]$wfpFlow[2]) -RemoteAddress $wfpFlow[3] -RemotePort 443 -State Established -ErrorAction Stop)
+        if($conn.Count -ne 1){throw 'established tuple not unique'}
+        Write-PmtNote "WFP004_FLOW pid=$($p.Id) local=$($wfpFlow[1]):$($wfpFlow[2]) remote=$($wfpFlow[3]):443 if=$index state=Established"
+        if($wfpMode -eq 'policy'){
+            # Restrict only the exact fixture executable, on a distinct unused
+            # documentation address and port. No existing rule is changed.
+            $script:wfpRule='PMT-WFP004-'+[guid]::NewGuid().ToString('N')
+            $start=[DateTimeOffset]::UtcNow.ToString('o');$q=[Diagnostics.Stopwatch]::GetTimestamp()
+            New-NetFirewallRule -Name $wfpRule -DisplayName $wfpRule -Direction Outbound -Action Block -Program (Resolve-Path "$root/ui-kit/PomogatorVpn.exe").Path -Protocol TCP -RemoteAddress 192.0.2.254 -RemotePort 9 -Profile Any -ErrorAction Stop | Out-Null
+            $rule=Get-NetFirewallRule -Name $wfpRule -ErrorAction Stop
+            if($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True'){throw 'test rule verification'}
+            Write-PmtNote "WFP004_POLICY_ADDED start=$start qpc_start=$q end=$([DateTimeOffset]::UtcNow.ToString('o')) qpc_end=$([Diagnostics.Stopwatch]::GetTimestamp()) scope=unrelated_documentation_tuple block_only"
+        }else{Write-PmtNote 'WFP004_POLICY_NOT_CHANGED'}
+    }catch{Write-PmtNote "WFP004_CONTROL_UNKNOWN $($_.Exception.GetType().Name)"}
+    finally{
+        'release' | Set-Content -LiteralPath (Join-Path $out 'WFP-SERVER-RELEASE.txt')
+    }
+    try{
+        $deadline=[DateTime]::UtcNow.AddSeconds(38)
+        $done=Join-Path $out 'WFP-RESULT.txt'
+        while(!$p.HasExited -and !(Test-Path $done) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 100}
+        if(!(Test-Path $done)){Write-PmtNote 'WFP004_UNKNOWN result checkpoint missing'}
+        WfpEvents 'before_rollback'
+    }finally{
+        try{
+            if($wfpRule){
+                Remove-NetFirewallRule -Name $wfpRule -ErrorAction Stop
+                if(Get-NetFirewallRule -Name $wfpRule -ErrorAction SilentlyContinue){throw 'own rule remains'}
+                $script:wfpRule=$null
+                Write-PmtNote 'WFP004_OWN_RULE_REMOVED=True'
+            }
+        }finally{'release' | Set-Content -LiteralPath (Join-Path $out 'WFP-STOP-RELEASE.txt')}
+    }
+}
+
 if(!(Compare-PmtSnapshotRows -Name self -Before @() -After @() -Quiet) -or
    !(Compare-PmtSnapshotRows -Name self -Before @('a','b','a') -After @('b','a','a') -Quiet) -or
    (Compare-PmtSnapshotRows -Name self -Before @('a','a','b') -After @('a','b','b') -Quiet) -or
@@ -138,11 +267,14 @@ try {
             $ownAdapter=@($active.adapters | Where-Object {$_.StartsWith($prefix)}).Count
             $gateProved=$routesBefore -eq 0 -and $routesDuring -gt 0 -and $dnsDuring -gt 0 -and $ownAdapter -eq 1 -and $foreignToken -cin $active.pnp -and $active.pnp.Count -eq ($before.pnp.Count+1)
             Write-PmtNote "GATE IF=$index XRAY_PID=$childPid OWN_ROUTES_BEFORE=$routesBefore OWN_ROUTES_DURING=$routesDuring DNS_NONEMPTY_DURING=$dnsDuring WINTUN_ACTIVE=$ownAdapter PROVED=$gateProved"
+            if($gateProved -and $wfpMode){WfpSnapshot 'active_before_probe' $index}
             if($gateProved){'release' | Set-Content -LiteralPath (Join-Path $out 'RELEASE.txt') -Encoding utf8}
         } catch {Write-PmtNote "GATE_SNAPSHOT=UNKNOWN $($_.Exception.GetType().Name)"}
     } else {Write-PmtNote 'GATE=UNKNOWN no ready checkpoint'}
+    if($gateProved -and $wfpMode){WfpExercise}
     if(!$p.WaitForExit(170000)){throw 'UI fixture exceeded deadline; no second B; network state not confirmed'}
     Write-PmtNote "UI_EXIT=$($p.ExitCode)"
+    if($wfpMode){WfpEvents "after_rollback"; if(Test-Path "$out/WFP-TIMING.txt"){Get-Content "$out/WFP-TIMING.txt" | Write-Host}}
     $after=Get-PmtNetworkSnapshot
     Save-PmtNetworkSnapshot 'after' $after
     $r=Compare-PmtSnapshotRows -Name ROUTES -Before $before.routes -After $after.routes
@@ -182,6 +314,7 @@ try {
     if(!$pass){throw 'Rollback or required proof not confirmed; no package'}
 }
 finally {
+    if($wfpRule){Remove-NetFirewallRule -Name $wfpRule -ErrorAction Stop;Write-PmtNote 'WFP004_OWN_RULE_REMOVED_IN_FINALLY=True'}
     Remove-Item Env:\PMT_AB_ROLLBACK_MODE,Env:\PMT_AB_ROLLBACK_GATE,Env:\PMT_AB_FOREIGN_PNP -ErrorAction SilentlyContinue
     if($foreignHandle -ne [IntPtr]::Zero){
         [PmtForeignWintun]::WintunCloseAdapter($foreignHandle)

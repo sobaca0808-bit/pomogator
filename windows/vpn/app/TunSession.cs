@@ -172,7 +172,16 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
 
     public void Dispose()
     {
+#if TUN_AB_UI
+        var wfpClose=TunAbFixture.Wfp004 && pipe!=null ? TunAbFixture.WfpStamp("PIPE_CLOSE_BEGIN") : null;
+#endif
         pipe?.Dispose(); // EOF also stops the helper if the UI process was terminated.
+#if TUN_AB_UI
+        if(wfpClose!=null) {
+            try { File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_GATE")!,"WFP-TIMING.txt"),wfpClose+Environment.NewLine); }
+            catch { /* diagnostic loss must not block rollback */ }
+        }
+#endif
         pipe = null;
         if (helper is { } current)
         {

@@ -766,6 +766,7 @@ public partial class MainWindow : Window
                 catch(Exception e) { AddLog("AB_INDEPENDENT_ERROR "+e.GetType().Name); }
                 AddLog($"AB_INDEPENDENT_HTTPS {independent}");
                 passed &= independent;
+                if(TunAbFixture.Wfp004) passed &= await TunAbFixture.WfpRead(tunObservation?.Index??0,AddLog);
             }
             if(Connection.Active)await StopFromUi();
         }

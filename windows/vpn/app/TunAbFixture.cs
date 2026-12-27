@@ -40,6 +40,74 @@ internal static class TunAbFixture
         while(!File.Exists(release))
             await Task.Delay(100,limit.Token);
     }
+
+    internal static bool Wfp004 => Environment.GetEnvironmentVariable("PMT_WFP004") is "baseline" or "policy";
+    private static string WfpPath(string name) => Path.Combine(Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_GATE")!,name);
+    internal static string WfpStamp(string stage) => $"{stage} utc={DateTimeOffset.UtcNow:O} qpc={System.Diagnostics.Stopwatch.GetTimestamp()} hz={System.Diagnostics.Stopwatch.Frequency}";
+    internal static void WfpWrite(string name,string line) => File.WriteAllText(WfpPath(name),line);
+    internal static async Task<bool> WfpRead(int index, Action<string> note)
+    {
+        if(!Wfp004 || index<=0)return false;
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        using var socket=TunWindows.OpenSocket(index,IPAddress.Parse(Target),SocketType.Stream,ProtocolType.Tcp);
+        string stage="connect";
+        try {
+            await socket.ConnectAsync(IPAddress.Parse(Target),443,limit.Token);
+            var local=(IPEndPoint)socket.LocalEndPoint!;
+            var remote=(IPEndPoint)socket.RemoteEndPoint!;
+            if(local.Address.ToString()!=TunConfig.Address || remote.Address.ToString()!=Target || remote.Port!=443 || TunWindows.Index(remote.Address)!=index)
+                throw new InvalidOperationException("WFP004 tuple mismatch");
+            WfpWrite("WFP-FLOW.txt",$"{Environment.ProcessId}|{local.Address}|{local.Port}|{remote.Address}|{remote.Port}|{index}");
+            File.AppendAllText(WfpPath("WFP-TIMING.txt"),WfpStamp("CONNECTED")+Environment.NewLine);
+            stage="tls";
+            using var network=new NetworkStream(socket,false);
+            using var ssl=new SslStream(network,false,(_,cert,_,errors)=>Validate(cert,errors));
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{TargetHost="example.com"},limit.Token);
+            stage="send";
+            await ssl.WriteAsync(Encoding.ASCII.GetBytes("GET /wfp004 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"),limit.Token);
+            stage="read";
+            using var body=new MemoryStream();
+            var data=new byte[4096];
+            bool pass=false;
+            while(body.Length<8192)
+            {
+                int n;
+                try { n=await ssl.ReadAsync(data,limit.Token); }
+                catch(Exception e)
+                {
+                    var stamp=WfpStamp("READ_ERROR");
+                    var chain=new List<string>();
+                    for(Exception? x=e;x!=null;x=x.InnerException)chain.Add(x is SocketException se?"WinSock "+se.NativeErrorCode:x.GetType().Name);
+                    File.AppendAllText(WfpPath("WFP-TIMING.txt"),stamp+" "+string.Join("|",chain)+Environment.NewLine);
+                    throw;
+                }
+                if(n==0)break;
+                body.Write(data,0,n);
+                string received=Encoding.ASCII.GetString(body.ToArray());
+                int offset=received.IndexOf("\r\n\r\n",StringComparison.Ordinal);
+                if(offset>=0 && received.Length-offset-4>=1265)
+                {
+                    pass=received.StartsWith("HTTP/1.1 200 OK\r\n",StringComparison.Ordinal) &&
+                        received[(offset+4)..]==new string('X',1265) && TunWindows.Index(remote.Address)==index;
+                    File.AppendAllText(WfpPath("WFP-TIMING.txt"),WfpStamp("READ_COMPLETE")+$" HTTP200_BODY1265={pass}"+Environment.NewLine);
+                    break;
+                }
+            }
+            note($"WFP004_READ pass={pass} port={local.Port}");
+            return pass;
+        }catch(Exception e){
+            var stamp=WfpStamp("PROBE_ERROR");
+            File.AppendAllText(WfpPath("WFP-TIMING.txt"),stamp+$" stage={stage} type={e.GetType().Name}"+Environment.NewLine);
+            note($"WFP004_READ failed stage={stage} type={e.GetType().Name}");
+            return false;
+        }finally{
+            WfpWrite("WFP-RESULT.txt",WfpStamp("PROBE_FINISHED"));
+            using var wait=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while(!File.Exists(WfpPath("WFP-STOP-RELEASE.txt")) && !wait.IsCancellationRequested)
+                await Task.Delay(100);
+        }
+    }
+
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> errors=new();
     private const string RootVariable="PMT_AB_ROOT", PinVariable="PMT_AB_PIN";
     internal static bool Validate(X509Certificate? cert,SslPolicyErrors errors)
@@ -261,7 +329,7 @@ internal static class TunAbFixture
         using(socket)
         using(var shortTime=CancellationTokenSource.CreateLinkedTokenSource(token))
         {
-            shortTime.CancelAfter(TimeSpan.FromSeconds(10));
+            shortTime.CancelAfter(TimeSpan.FromSeconds(Wfp004 ? 40 : 10));
             try
             {
                 await using var ssl=new SslStream(socket.GetStream());
@@ -274,6 +342,11 @@ internal static class TunAbFixture
                     if(header.Count>=4&&header[^4]==13&&header[^3]==10&&header[^2]==13&&header[^1]==10)break;
                 }
                 if(!Encoding.ASCII.GetString(header.ToArray()).StartsWith("GET ",StringComparison.Ordinal))return;
+                if(Wfp004 && Encoding.ASCII.GetString(header.ToArray()).StartsWith("GET /wfp004 ",StringComparison.Ordinal))
+                {
+                    WfpWrite("WFP-SERVER-READY.txt",WfpStamp("SERVER_GOT_REQUEST"));
+                    while(!File.Exists(WfpPath("WFP-SERVER-RELEASE.txt")))await Task.Delay(100,shortTime.Token);
+                }
                 // Keep the connection alive briefly so the existing owner/tuple table can see it.
                 await Task.Delay(150,shortTime.Token);
                 byte[] body=Enumerable.Repeat((byte)'X',1265).ToArray();
