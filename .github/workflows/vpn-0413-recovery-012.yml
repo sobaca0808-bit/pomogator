@@ -91,15 +91,22 @@ jobs:
             if($p.MainWindowTitle -notmatch '^ПОМОГАТОР VPN 0\.4\.13'){throw 'Main window not observed'}
             $report=Join-Path (Resolve-Path evidence) "version-export-$attempt.txt"
             $journal=Join-Path (Resolve-Path evidence) "version-journal-$attempt.txt"
-            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery012/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal
-            if($LASTEXITCODE -ne 0){$exportFailures++;Write-Host "LOCAL_EXPORT_$attempt UNKNOWN"}
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery012/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal -StartupOnly
+            if($LASTEXITCODE -ne 0){throw "Local startup verification failed at attempt $attempt"}
             if(!(Test-Path $journal)){throw 'UI journal was not captured'}
             $found=Select-String -LiteralPath $journal -SimpleMatch 'TUN_RECOVERY ARCHIVED_ALREADY_CLEAN' -Quiet
             if($found -ne ($attempt -eq 1)){throw "Unexpected recovery journal on startup $attempt"}
             $archives=@(Get-ChildItem -LiteralPath $data -File -Filter 'tun-recovery.dpapi.restored-*')
             if($archives.Count -ne 1 -or (Get-FileHash $archives[0].FullName).Hash -ne $hash){throw 'Archived exact encrypted bytes missing or duplicated'}
-            if(!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0){throw 'Normal close not confirmed'}
             Write-Host "LOCAL_UI_START_$attempt PASS version=0.4.13 stale_record_absent=True archived_exact=True"
+            if($attempt -eq 1){
+              if(!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0){throw 'Normal close not confirmed'}
+              Write-Host "LOCAL_UI_CLOSE_1 PASS"
+            }else{
+              & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery012/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal
+              if($LASTEXITCODE -ne 0){$exportFailures++;Write-Host "LOCAL_EXPORT_2 UNKNOWN"}
+              if($exportFailures -eq 0 -and (!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0)){throw 'Normal close not confirmed on second startup'}
+            }
           }
           if($exportFailures -ne 0){throw 'Report export acceptance incomplete; see per-attempt evidence'}
       - name: Verify protection unchanged, no final delivery claim
