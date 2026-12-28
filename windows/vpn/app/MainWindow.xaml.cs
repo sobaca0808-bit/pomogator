@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.12 · TAP / Wintun · VLESS";
+        Title = "ПОМОГАТОР VPN 0.4.13 · TAP / Wintun · VLESS";
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -730,12 +730,54 @@ public partial class MainWindow : Window
 
 #if TUN_AB_UI
     private TunRecovery? abRecord;
+    private bool abRuntimeFaultArmed, abRuntimeFaultMonitor;
+    // Fault injection only in the isolated stand. The field client contains no such path.
+    private async Task<bool> AbCrashActiveEngine()
+    {
+        if(!TunAbFixture.Active || TunAbFixture.RollbackMode!="active-fault" ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+            Connection.Phase!=Phase.Connected || tun is not { Running:true } session ||
+            tunObservation is not { Ready:true } seen || seen.Index<=0 || session.EnginePid<=0)
+        {
+            AddLog("AB_RUNTIME_FAULT_PREREQUISITES_UNKNOWN");
+            return false;
+        }
+        try
+        {
+            using var child=System.Diagnostics.Process.GetProcessById(session.EnginePid);
+            var expected=Path.Combine(AppContext.BaseDirectory,TunConfig.Executable);
+            if(child.HasExited || !string.Equals(child.MainModule?.FileName,expected,StringComparison.OrdinalIgnoreCase) ||
+                !session.Running || session.Observation?.Index!=seen.Index)
+                throw new InvalidOperationException("Owned engine unconfirmed");
+            AddLog($"AB_RUNTIME_FAULT_BEGIN connected=True exact_image=True if={seen.Index} pid={session.EnginePid}");
+            abRuntimeFaultArmed=true;
+            child.Kill(entireProcessTree:false);
+            using(var limit=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                await child.WaitForExitAsync(limit.Token);
+            if(!child.HasExited)throw new InvalidOperationException("Owned engine exit unconfirmed");
+            AddLog("AB_RUNTIME_FAULT_EXIT expected=True confirmed=True");
+            var until=Environment.TickCount64+25000;
+            while((Connection.Active||tun!=null) && Environment.TickCount64<until)
+                await Task.Delay(100);
+            bool autoRestored=abRuntimeFaultMonitor&&!Connection.Active&&tun==null;
+            AddLog($"AB_RUNTIME_FAULT_AUTO_RESTORED {autoRestored}");
+            return autoRestored;
+        }
+        catch(Exception e)
+        {
+            AddLog("AB_RUNTIME_FAULT_UNKNOWN "+e.GetType().Name);
+            return false;
+        }
+        finally { abRuntimeFaultArmed=false; }
+    }
     internal async Task<bool> RunAbUi(Profile profile,bool direct,string report)
     {
         if(!TunAbFixture.Active || !IsVisible || Connection.Active || busy || proxy.HasRecovery || File.Exists(LocalData.TunRecovery))
             throw new InvalidOperationException("UI fixture not clean/visible");
         TunAbFixture.Direct=direct;
         abRecord=null;
+        abRuntimeFaultArmed=abRuntimeFaultMonitor=false;
         ProfilesList.Clear();
         ProfilesList.Add(profile);
         Servers.SelectedIndex=0;
@@ -767,6 +809,7 @@ public partial class MainWindow : Window
                 AddLog($"AB_INDEPENDENT_HTTPS {independent}");
                 passed &= independent;
                 if(TunAbFixture.Wfp004) passed &= await TunAbFixture.WfpRead(tunObservation?.Index??0,AddLog);
+                if(TunAbFixture.RollbackMode=="active-fault" && passed) passed &= await AbCrashActiveEngine();
             }
             if(Connection.Active)await StopFromUi();
         }
@@ -863,6 +906,13 @@ public partial class MainWindow : Window
         Connection.End(failed || !restored || !routeRestored);
         Detail.Text = detail;
         AddLog(detail);
+        #if TUN_AB_UI
+        // Only the expected test fault suppresses the modal dialog on disposable CI.
+        // Production still displays the original warning.
+        if(warn && !closeRequested && abRuntimeFaultArmed && abRuntimeFaultMonitor)
+            AddLog("AB_EXPECTED_RUNTIME_WARNING (stand modal only suppressed)");
+        else
+#endif
         if (warn && !closeRequested)
         {
             ShowFromTray();
@@ -1013,6 +1063,13 @@ public partial class MainWindow : Window
                         if (tun != active) return;
                         tunEngineNote = reason;
                     }
+                    #if TUN_AB_UI
+                    if(abRuntimeFaultArmed && TunAbFixture.Active && TunAbFixture.RollbackMode=="active-fault")
+                    {
+                        abRuntimeFaultMonitor=true;
+                        AddLog($"AB_RUNTIME_FAULT_MONITOR True helperStopped={helperStopped} ready={found.Ready}");
+                    }
+#endif
                     Stop(true, (helperStopped ? "Помощник TUN завершился." :
                         found.Failure ?? "Состояние исходного интерфейса изменилось.") + " Повторите подключение.");
                     return;

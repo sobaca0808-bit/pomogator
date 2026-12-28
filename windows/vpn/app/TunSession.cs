@@ -346,7 +346,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 throw new VpnError("Точный PnP ID виртуального адаптера не сохранён. Безопасное восстановление не подтверждено.");
 #if TUN_AB_UI
             // Runner-only startup checkpoint. No fault hook in the field assembly.
-            if (TunAbFixture.Active && TunAbFixture.RollbackMode is "normal" or "fault")
+            if (TunAbFixture.Active && TunAbFixture.RollbackMode is "normal" or "fault" or "active-fault")
             {
                 if (!direct || !observation.Ready || observation.Index <= 0 || !engine.Running)
                     throw new VpnError("STAND_ROLLBACK_GATE_UNKNOWN");

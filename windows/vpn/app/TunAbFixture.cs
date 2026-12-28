@@ -26,7 +26,7 @@ internal static class TunAbFixture
     // This directory is set only by the isolated runner. Snapshot before releasing the gate.
     internal static async Task RollbackGate(int index,int pid,CancellationToken token)
     {
-        if(RollbackMode is not ("normal" or "fault"))
+        if(RollbackMode is not ("normal" or "fault" or "active-fault"))
             throw new InvalidOperationException("Rollback mode missing");
         var dir=Environment.GetEnvironmentVariable("PMT_AB_ROLLBACK_GATE");
         if(string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
@@ -265,8 +265,8 @@ internal static class TunAbFixture
             var server=JsonSerializer.Serialize(new{
                 log=new{loglevel="none"},
                 inbounds=new object[]{
-                    new{listen="127.0.0.1",port=ready,protocol="http"},
-                    new{listen=uplink.ToString(),port=upstreamPort,protocol="vless",
+                    new{tag="stand-readiness",listen="127.0.0.1",port=ready,protocol="http"},
+                    new{tag="stand-vless",listen=uplink.ToString(),port=upstreamPort,protocol="vless",
                         settings=new{clients=new[]{new{id=identity.ToString("D")}},decryption="none"},
                         streamSettings=new{network="raw",security="tls",tlsSettings=new{certificates=new[]{
                             new{certificate=transportCert.ExportCertificatePem().Split('\n'),key=upstreamKey.ExportRSAPrivateKeyPem().Split('\n')}
@@ -274,8 +274,8 @@ internal static class TunAbFixture
                 },
                 outbounds=new object[]{new{tag="block",protocol="blackhole"},Redirect("web",httpPort),Redirect("dns",dnsPort)},
                 routing=new{rules=new object[]{
-                    new{type="field",ip=new[]{"1.1.1.1","8.8.8.8",Target},port="443",network="tcp",outboundTag="web"},
-                    new{type="field",ip=new[]{TunConfig.Resolver},port="53",network="udp",outboundTag="dns"}
+                    new{type="field",inboundTag=new[]{"stand-vless"},ip=new[]{"1.1.1.1","8.8.8.8",Target},port="443",network="tcp",outboundTag="web"},
+                    new{type="field",inboundTag=new[]{"stand-vless"},ip=new[]{TunConfig.Resolver},port="53",network="udp",outboundTag="dns"}
                 }}
             });
             using var backend=await Xray.StartAsync(Path.Combine(AppContext.BaseDirectory,TunConfig.Executable),
@@ -283,6 +283,7 @@ internal static class TunAbFixture
             var profile=new Profile("AB fixture",uplink.ToString(),upstreamPort,identity,"tls","raw",
                 new Dictionary<string,string>{{"sni","vless-fixture.test"}});
             Note("Same local nonloopback VLESS backend, raw TLS, same fixture server, same expected 1265-byte GET body; no real user profile");
+            Note("FIXTURE_VLESS_ONLY_ROUTE=True authenticated stand-vless inbound; readiness inbound blackholed; ephemeral credentials and certificate");
             Note("Fixture-only DNS redirects resolver UDP to local server; example.com is pinned to documentation IPv4, no public proxy service");
             Note("B_ATTEMPT=1; A_NOT_RUN; ROLLBACK_MODE="+RollbackMode);
             bool b=await window.RunAbUi(profile,true,Path.Combine(directory,"B.txt"));

@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('normal','fault')][string]$Scenario
+    [Parameter(Mandatory=$true)][ValidateSet('normal','fault','active-fault')][string]$Scenario
 )
 $ErrorActionPreference='Stop'
 $root=(Get-Location).Path
@@ -57,6 +57,8 @@ function Compare-PmtSnapshotRows([string]$Name,[string[]]$Before,[string[]]$Afte
 
 # Experiment 004: only on disposable Windows CI. No audit or firewall profile changes.
 $wfpMode=$env:PMT_WFP004
+$wfp009=$env:PMT_WFP009 -eq '1'
+if($wfp009 -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $wfpMode)){throw 'Invalid experiment 009 stand'}
 $wfpRule=$null
 $wfpBeforeIds=@()
 $wfpFlow=$null
@@ -132,19 +134,36 @@ function OutsideInit {
 }
 function OutsideProbe([string]$stage) {
     $sock=[Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,[Net.Sockets.SocketType]::Stream,[Net.Sockets.ProtocolType]::Tcp)
-    $localPort=0;$result='UNKNOWN';$savedFlow=$script:wfpFlow
+    $localPort=0;$result='UNKNOWN';$savedFlow=$script:wfpFlow;$begin=0L;$end=0L
     try {
         $sock.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP,[Net.Sockets.SocketOptionName]31,[Net.IPAddress]::HostToNetworkOrder([int]$outsideIndex))
         $sock.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Parse($outsideSource),0))
         $localPort=$sock.LocalEndPoint.Port
+        $begin=[DateTime]::UtcNow.ToFileTimeUtc()
         $ar=$sock.BeginConnect([Net.IPAddress]::Parse($outsideIP),443,$null,$null)
         if($ar.AsyncWaitHandle.WaitOne(4000)){
             try{$sock.EndConnect($ar);$result='CONNECTED'}catch{$result='SOCKET_ERROR'}
         }else{$result='TIMEOUT'}
     }catch{if($localPort -gt 0){$result='SOCKET_ERROR'}else{throw}}
-    finally{$sock.Dispose()}
+    finally{$end=[DateTime]::UtcNow.ToFileTimeUtc();$sock.Dispose()}
     Write-PmtNote "WFP005_OUTSIDE stage=$stage if=$outsideIndex port=$localPort result=$result (TCP only; forced physical interface)"
-    if($stage -eq 'active'){
+    if($stage -eq 'active' -and $wfp009){
+        Start-Sleep -Milliseconds 400
+        $events=@(& "$root/wfp004-reader.exe" events $outsideSource $outsideIP (Get-Process -Id $PID).Path $begin $end)
+        $nativeExit=$LASTEXITCODE
+        $events|ForEach-Object {Write-PmtNote "$_ stage=physical_canary"}
+        foreach($row in $events){
+            if($row -match '^WFP007_EVENT ft=(\d+) app_match=True source=A1 peer=A2:443 port=(\d+) .* classify_drop=True filter=(\d+) '){
+                $eventTime=[long]$Matches[1];$eventPort=[int]$Matches[2];$eventFilter=$Matches[3]
+                if($localPort -gt 0 -and $eventPort -eq $localPort -and $eventTime -ge $begin -and $eventTime -le $end -and $nativeExit -eq 0 -and
+                    $result -ne 'CONNECTED' -and ($events -match "^WFP004_NATIVE_FILTER id=$eventFilter name=Xray TUN: (non-peer default deny|block allexceptlan) layer=")){
+                    $script:outsideProved=$true
+                }
+            }
+        }
+        Write-PmtNote "WFP009_PHYSICAL_CANARY exact_app_tuple_and_window=$outsideProved local_port=$localPort native_exit=$nativeExit LOSS=UNKNOWN"
+    }
+    elseif($stage -eq 'active'){
         $script:wfpFlow=@([string]$PID,$outsideSource,[string]$localPort,$outsideIP,'443',[string]$outsideIndex)
         try{
             WfpEvents 'outside_active'
@@ -273,7 +292,7 @@ try {
     $env:PMT_AB_FOREIGN_PNP=$foreignId
     $env:PMT_AB_ROLLBACK_MODE=$Scenario
     $env:PMT_AB_ROLLBACK_GATE=$out
-    if($wfpMode -eq 'policy'){OutsideInit; if((OutsideProbe 'before') -ne 'CONNECTED'){throw 'Physical canary before failed'}}
+    if($wfpMode -eq 'policy' -or $wfp009){OutsideInit; if((OutsideProbe 'before') -ne 'CONNECTED'){throw 'Physical canary before failed'}}
     Write-PmtNote 'B launch count 1; A_NOT_RUN'
     $p=Start-Process -FilePath "$root/ui-kit/PomogatorVpn.exe" -ArgumentList @('--ab-ui',('"{0}"' -f $out)) -WorkingDirectory "$root/ui-kit" -PassThru
     $limit=[DateTime]::UtcNow.AddSeconds(115)
@@ -294,7 +313,15 @@ try {
             $ownAdapter=@($active.adapters | Where-Object {$_.StartsWith($prefix)}).Count
             $gateProved=$routesBefore -eq 0 -and $routesDuring -gt 0 -and $dnsDuring -gt 0 -and $ownAdapter -eq 1 -and $foreignToken -cin $active.pnp -and $active.pnp.Count -eq ($before.pnp.Count+1)
             Write-PmtNote "GATE IF=$index XRAY_PID=$childPid OWN_ROUTES_BEFORE=$routesBefore OWN_ROUTES_DURING=$routesDuring DNS_NONEMPTY_DURING=$dnsDuring WINTUN_ACTIVE=$ownAdapter PROVED=$gateProved"
-            if($gateProved -and $wfpMode){WfpSnapshot 'active_before_probe' $index}
+            if($gateProved -and ($wfpMode -or $wfp009)){WfpSnapshot 'active_before_probe' $index}
+            if($gateProved -and $wfp009){
+                $rule=@($wfpFilterMap.Values|Where-Object {$_ -like 'Xray TUN: permit verified peer inbound TCP reauthorization|*'})
+                $uplinkLuid=(Get-NetAdapter -IncludeHidden | Where-Object InterfaceIndex -eq $outsideIndex).NetLuid
+                $ruleLine=@(Get-Content $protocol|Where-Object {$_ -match 'name=Xray TUN: permit verified peer inbound TCP reauthorization layer='})
+                $gateProved=$rule.Count -eq 1 -and $ruleLine.Count -eq 1 -and $ruleLine[0] -match ('conditions=8 .*LOCAL='+$uplinkLuid+' match=0 ARRIVAL='+$uplinkLuid+' match=0')
+                Write-PmtNote "WFP009_RULE_PRESENT=$gateProved count=$($rule.Count) exact_physical_luid=$gateProved"
+                if($gateProved){$null=OutsideProbe 'active';$gateProved=$outsideProved}
+            }
             if($gateProved){'release' | Set-Content -LiteralPath (Join-Path $out 'RELEASE.txt') -Encoding utf8}
         } catch {Write-PmtNote "GATE_SNAPSHOT=UNKNOWN $($_.Exception.GetType().Name)"}
     } else {Write-PmtNote 'GATE=UNKNOWN no ready checkpoint'}
@@ -330,16 +357,20 @@ try {
     }else{
         $body -match 'AB_UI Connected proof=True' -and $body -match 'AB_INDEPENDENT_HTTPS True' -and $body -match 'AB_CONTROLLED_FAULT expected=False confirmed=False'
     }
+    if($Scenario -eq 'active-fault'){
+        $scenarioProved=$scenarioProved -and $body -match 'AB_RUNTIME_FAULT_BEGIN connected=True exact_image=True' -and $body -match 'AB_RUNTIME_FAULT_EXIT expected=True confirmed=True' -and $body -match 'AB_RUNTIME_FAULT_MONITOR True' -and $body -match 'AB_RUNTIME_FAULT_AUTO_RESTORED True'
+    }
     $stackProved=$body -match "tcp_stack=gvisor"
     $expected=if($env:PMT_AB_WINTUN_FALLBACK -eq '1'){'wintun'}else{'tap'}
     $deviceProved=$body -match "device=$expected"
     Write-PmtNote "SELECTED_DEVICE=$expected PROVED=$deviceProved"
     Write-PmtNote "GVisor_TCP_SELECTED=$stackProved"
     $pass=$deviceProved -and $stackProved -and $gateProved -and $scenarioProved -and $appRestore -and $ordinary -and $saved -and $repeat -and $foreignRejected -and $missingRejected -and $foreignPreserved -and $r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0 -and $p.ExitCode -eq 0
-    if($wfpMode -eq 'policy'){$afterOutside=(OutsideProbe 'after') -eq 'CONNECTED';$pass=$pass -and $outsideProved -and $afterOutside;Write-PmtNote "WFP005_OUTSIDE_AFTER=$afterOutside"}
+    if($wfpMode -eq 'policy' -or $wfp009){$afterOutside=(OutsideProbe 'after') -eq 'CONNECTED';$pass=$pass -and $outsideProved -and $afterOutside;Write-PmtNote "WFP005_OUTSIDE_AFTER=$afterOutside"}
     if($wfpMode -eq 'deny'){$pass=$pass -and $denyProved -and ((Get-Content "$out/WFP-TIMING.txt" -Raw) -match 'READ_ERROR .*WinSock 1005[34]')}
     Write-PmtNote "SCENARIO_PROVED=$scenarioProved INDEPENDENT_RESTORE=$($r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0) ACCEPTED=$pass"
     Get-ChildItem $out -Filter '*.txt' | Where-Object {$_.Name -in @('B.txt','AB-summary.txt','NETWORK-ROLLBACK.txt')} | ForEach-Object {Write-Host "== $($_.Name) ==";Get-Content -LiteralPath $_.FullName}
+    if($wfp009){Write-PmtNote "EXPERIMENT009 scenario=$Scenario VLESS_FIXTURE_ONLY=True INNER_HTTPS=$($body -match 'AB_INDEPENDENT_HTTPS True') PHYSICAL_CANARY=$outsideProved RESTORE=$($r -and $d -and $m -and $a -and $n -and $ownRemaining -eq 0) ACCEPTED=$pass FIELD_10054=UNKNOWN"}
     if(!$pass){throw 'Rollback or required proof not confirmed; no package'}
 }
 finally {
