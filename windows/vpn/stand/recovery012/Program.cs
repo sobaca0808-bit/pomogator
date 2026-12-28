@@ -49,6 +49,12 @@ try
     File.WriteAllBytes(path,new byte[]{1,2,3,4});
     Check((await StaleTunRecovery.Review(path,true)).State==StaleTunState.Unknown && File.Exists(path),"corrupt-retained");
     File.Delete(path);
+    var legacyNode=System.Text.Json.JsonSerializer.SerializeToNode(seed)!.AsObject();
+    legacyNode.Remove(nameof(TunRecovery.DeviceLaunchAttempted));
+    File.WriteAllBytes(path,ProtectedData.Protect(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(legacyNode),null,DataProtectionScope.CurrentUser));
+    var oldHash=Hash(path);
+    Check((await StaleTunRecovery.Review(path,true)).Code=="legacy-launch-state-missing" && Hash(path).SequenceEqual(oldHash),"legacy-missing-arm-flag-not-guessed");
+    File.Delete(path);
     // Official pinned/signed driver via existing production setup code, on disposable runner only.
     Check(await TapDriverSetup.EnsureAsync(()=>true,Console.WriteLine,CancellationToken.None),"signed-tap-preflight");
     foreign=await TunWindows.CreateTap(seed with {Id=Guid.NewGuid(),DeviceLaunchAttempted=true},CancellationToken.None);
