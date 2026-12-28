@@ -2,22 +2,30 @@
 Run Apply-Wfp004.py first. Fail closed on unexpected source shape; never widen the old rules.
 """
 from pathlib import Path
-import sys
+import sys, re
 p=Path("native-build/xray-tun/proxy/tun/pomogator_windows.go")
 w=p.with_name("tun_windows_wfp.go")
 s=p.read_text(encoding="utf-8")
 t=w.read_text(encoding="utf-8")
-anchor='\tif err := addPomogatorPeerPermits(&pinner, appID, peer, add); err != nil {\n\t\treturn err\n\t}'
-guard='non-peer default deny'
-if (t.count(anchor)!=1 or guard not in t or 'pmtInboundReauthConditions(onTUN)' not in t
-    or s.count('func addPomogatorPeerPermits(')!=1 or 'fwpmConditionALEOriginalAppID' not in s
-    or 'fwpmConditionIPNexthopInterface' not in s or 'func addPomogatorPeerInboundReauth(' in s):
-    raise SystemExit("Unexpected WFP004 source; stop")
-# Existing rule declarations, identities, deny weights, sublayer and transaction unchanged.
-t=t.replace(anchor,anchor+'''
-	if err := addPomogatorPeerInboundReauth(&pinner, appID, peer, add); err != nil {
+anchor=r'(?m)^([ \t]*)if\s+err\s*:=\s*addPomogatorPeerPermits\(\s*&pinner\s*,\s*ids\s*\[\s*len\(ids\)\s*-\s*1\s*\]\s*,\s*peer\s*,\s*add\s*\)\s*;\s*err\s*!=\s*nil\s*\{\s*return\s+err\s*\}'
+matches=list(re.finditer(anchor,t))
+checks={
+    "one canonical image call":len(matches)==1,
+    "non-peer partition":'non-peer default deny' in t,
+    "previous inbound TUN fix":'pmtInboundReauthConditions(onTUN)' in t,
+    "one peer permits function":s.count('func addPomogatorPeerPermits(')==1,
+    "original app scope present":'fwpmConditionALEOriginalAppID' in s,
+    "next hop scope present":'fwpmConditionIPNexthopInterface' in s,
+    "amendment absent":'func addPomogatorPeerInboundReauth(' not in s,
+}
+if not all(checks.values()):
+    raise SystemExit("Unexpected WFP004 source; failed: "+", ".join(k for k,v in checks.items() if not v))
+# Preserve the original canonical image selection; never add a legacy image grant.
+end=matches[0].end()
+t=t[:end]+'''
+	if err := addPomogatorPeerInboundReauth(&pinner, ids[len(ids)-1], peer, add); err != nil {
 		return err
-	}''')
+	}'''+t[end:]
 s+='''
 // When an inbound packet reauthorizes an outbound ALE_AUTH_CONNECT flow,
 // NEXTHOP_INTERFACE may not be present. Require the verified physical
