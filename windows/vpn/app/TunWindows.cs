@@ -344,6 +344,12 @@ internal static class TunWindows
     private static bool LegacyUncreatedTap(TunRecovery record)
     {
         if(!record.UseTap || record.TapGuid!=null || record.PnpInstanceId!=null || !record.DeviceLaunchAttempted)return false;
+        try { return LegacyNoTapDevice(record) && MatchesBaseline(record.Before,Capture(IPAddress.Parse(record.Peer))); }
+        catch(Exception){return false;}
+    }
+
+    private static bool LegacyNoTapDevice(TunRecovery record)
+    {
         try
         {
             if(NetworkInterface.GetAllNetworkInterfaces().Any(a=>a.Name.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
@@ -368,9 +374,101 @@ internal static class TunWindows
                 using var key=connections.OpenSubKey(sub+@"\Connection");
                 if(key?.GetValue("Name") is string alias && alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase))return false;
             }
-            return MatchesBaseline(record.Before,Capture(IPAddress.Parse(record.Peer)));
+            return true;
         }
         catch(Exception){return false;}
+    }
+
+    // Startup inspection is deliberately separate from active-session cleanup.
+    // Unknown never authorizes a deletion or removal of the recovery record.
+    internal static async Task<StaleTunState> InspectStale(TunRecovery record)
+    {
+        try
+        {
+            if(record.Id==Guid.Empty || record.Before==null ||
+                !IPAddress.TryParse(record.Peer,out var peer) || peer.AddressFamily!=AddressFamily.InterNetwork ||
+                record.InstalledDns!=TunConfig.Resolver ||
+                record.InstalledRoutes!=null && !record.InstalledRoutes.SequenceEqual(TunConfig.Routes(peer)))
+                return StaleTunState.Unknown;
+            var expected=ExpectedGuid(record);
+            if(InterfaceConflict(record))return StaleTunState.Unknown;
+            var identity=SessionInstance(record,record.PnpInstanceId) && expected!=Guid.Empty && record.DeviceLaunchAttempted;
+            bool absent;
+            if(identity)
+            {
+                var state=DeviceState(record.PnpInstanceId);
+                if(state==PnpState.Present || state==PnpState.Phantom)
+                    return CurrentOwnership(record) && (Find(record)==null || state==PnpState.Present)
+                        ? StaleTunState.OwnedResidual : StaleTunState.Unknown;
+                absent=state==PnpState.Absent && Find(record)==null && !Registration(expected).Exists;
+            }
+            else if(record.PnpInstanceId!=null || record.TapGuid!=null)
+                return StaleTunState.Unknown;
+            else if(!record.DeviceLaunchAttempted)
+                absent=Find(record)==null && (expected==Guid.Empty || !Registration(expected).Exists);
+            else if(record.UseTap)
+                absent=LegacyNoTapDevice(record); // no exact ID: any potential TAP is ambiguity
+            else return StaleTunState.Unknown;
+            if(!absent || HasSessionAliasRegistration(record))return StaleTunState.Unknown;
+            if(!await NoSessionRouteOrAddress(record,peer))return StaleTunState.Unknown;
+            return StaleTunState.AlreadyClean;
+        }
+        catch(Exception){return StaleTunState.Unknown;}
+    }
+
+    private static bool HasSessionAliasRegistration(TunRecovery record)
+    {
+        using var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}");
+        if(root==null)return true;
+        foreach(var sub in root.GetSubKeyNames())
+        {
+            using var key=root.OpenSubKey(sub+@"\Connection");
+            if(key?.GetValue("Name") is string alias && alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    // No interface or DNS settings are changed here. A DNS address on a foreign
+    // interface is not evidence of our ownership. Route rows that resemble
+    // session residue are a reason to retain the record, never to delete a row.
+    private static async Task<bool> NoSessionRouteOrAddress(TunRecovery record,IPAddress peer)
+    {
+        var prefix=IPNetwork.Parse("198.18.240.0/30");
+        if(NetworkInterface.GetAllNetworkInterfaces().Any(a=>
+            a.Name.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
+            a.GetIPProperties().UnicastAddresses.Any(u=>u.Address.AddressFamily==AddressFamily.InterNetwork && prefix.Contains(u.Address))))
+            return false;
+        // An absent exact device/GUID has no live DNS binding. Also check both
+        // route stores, not only the current best route or the old PPPoE baseline.
+        var result=await PowerShell("$ErrorActionPreference='Stop'; foreach($store in @('ActiveStore','PersistentStore')) { " +
+            "try { $rows=@(Get-NetRoute -PolicyStore $store -ErrorAction Stop) } catch { if($store -ne 'PersistentStore' -or $_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound_PolicyStore(,|$)'){throw}; $rows=@() }; " +
+            "'STORE|'+$store+'|'+$rows.Count; $rows | ForEach-Object { $_.DestinationPrefix+'|'+$_.NextHop+'|'+$_.RouteMetric+'|'+$_.InterfaceIndex } }");
+        return result?.Exit==0 && SessionRoutesAbsent(result.Value.Output,record.InstalledRoutes??TunConfig.Routes(peer));
+    }
+
+    internal static bool SessionRoutesAbsent(string output,string[] planned)
+    {
+        var plan=planned.ToHashSet(StringComparer.Ordinal);
+        var lines=output.Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+        int i=0;
+        foreach(var store in new[]{"ActiveStore","PersistentStore"})
+        {
+            if(i>=lines.Length)return false;
+            var header=lines[i++].Split('|');
+            if(header.Length!=3 || header[0]!="STORE" || header[1]!=store ||
+                !int.TryParse(header[2],out int count) || count<0 || count>lines.Length-i ||
+                store=="ActiveStore" && count==0)return false;
+            for(int n=0;n<count;n++)
+            {
+                var row=lines[i++].Split('|');
+                if(row.Length!=4 || !IPNetwork.TryParse(row[0],out _) || !IPAddress.TryParse(row[1],out _) ||
+                    !int.TryParse(row[2],out var metric) || !int.TryParse(row[3],out var index) || index<=0)return false;
+                if(row[1]=="198.18.240.2" || row[0] is "198.18.240.0/30" or "198.18.240.1/32" or "198.18.240.2/32" or "198.18.240.3/32" ||
+                    row[1]=="0.0.0.0" && metric==0 && plan.Contains(row[0]))return false;
+            }
+        }
+        return i==lines.Length;
     }
 
     internal static async Task<TunRecovery> CreateTap(TunRecovery record,CancellationToken token)
