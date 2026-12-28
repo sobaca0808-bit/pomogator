@@ -1,0 +1,17 @@
+# Experiment 010 — delivery acceptance status (2026-12-29 MSK)
+
+Result: **delivery BLOCKED on ordinary launch; no field approval**. Functional experiment 009 remains PASS, field 10054 UNKNOWN. No new network trial, no native rebuild, no main or user PC changes.
+
+Run [52400719286](https://github.com/sobaca0808-bit/pomogator/actions/runs/52400719286), job 162088158582, commit 642acb5620e501eaf0be53d0af1ef3f75628bfcb. Evidence [18093702518](https://github.com/sobaca0808-bit/pomogator/actions/runs/52400719286/artifacts/18093702518).
+
+- Confirmed source defects from 009: old EXE retained in packaging and hardcoded 0.4.12 in exported diagnostics header. 010 builds matching .NET apphost and uses assembly version in title, visible version, startup journal and exported report. Only version/display-related application code changed, no routing or recovery changes.
+- Both exact 009 proof jobs checked SUCCESS; same Xray TUN B SHA-256 461b46cfc78b16e43cd80d22c2a04f5ccf63c8e8066509241779bdad5109fecc; source SHA b02370346ea85111313b47b595f57782dff33513bbfc99494522d984fedc1f8f reused.
+- Build and Explorer-extracted PomogatorVpn.exe and PomogatorVpn.dll product version 0.4.13+642acb5620e501eaf0be53d0af1ef3f75628bfcb, file version 0.4.13.0. EXE SHA-256 4c23dceed8b0209b4f6253eaeac425f7afa8408c5818b421ca822ed6a13b2283.
+- Candidate retained in private run artifact 18094006587, not approved for field use. Name PomogatorVpn-0.4.13-win-x64.zip, 105019712 bytes, 479 files, SHA-256 ab7e884905f3e5cfcf3efccc11e029da25d6e1c87c1046c67d1f7afd0a116f68.
+- Hosted disposable VM initially reported Defender real-time protection false; protective preflight strengthened/enabled protection before handling candidate. All gates during testing and final status active, no exclusions used. Defender Operational log available. ZIP and expanded contents scans both explicit no threats, paired path-linked 1000/1001 IDs f669e30a-5a0f-4e85-9603-9f91d5aac90b and 7009502c-90ec-4b39-b102-a030556d9394, respectively. Both SCAN_VERIFIED.
+- Chrome standard Safe Browsing true before/after, exact downloaded ZIP SHA/size matched. This is one stand, not a guarantee of Chrome or Kaspersky behavior on Edward's PC. No warning bypass.
+- Explorer: all 479 files, 478 manifest hashes matched, EXE ZoneId=3. Product/file versions confirmed again. 
+- Normal launch: APPHOST_AUTHENTICODE=NotSigned, EXE ZoneId=3. Visible Windows "Open File - Security Warning" at 22:41:19.9930460Z. Stopped without interacting with warning; own diagnostic worker terminated. **No main window, no actual live version/journal/export check, no normal close proof for downloaded ZIP.** This warning is not an antivirus detection. No claim that all components are signed or that a signature alone guarantees SmartScreen reputation.
+- Next: a legitimate trusted Authenticode signing process for own executables (publisher identity; trusted certificate and timestamp, verify chain and signer; preserve exact network engine or note signed bytes/hash vs original and revalidate as needed). No self-signed trust insertion or warning bypass. Requires authorized signing identity/service; do not generate or obtain secret without authorization. Revalidate exact signed ZIP through same delivery gates; preserve previous build as reserve. Do not retry functional network experiments just to repeat packaging. 
+- Field protocol and independent stale tun-recovery.dpapi defect: WFP-EXPERIMENT-010-PLAN.md. Recovery fix remains outstanding, not a presumed explanation of 10054.
+
