@@ -36,7 +36,15 @@ internal static class StaleTunRecovery
             byte[] original=File.ReadAllBytes(path);
             var plain=ProtectedData.Unprotect(original,null,DataProtectionScope.CurrentUser);
             TunRecovery? record;
-            try {record=JsonSerializer.Deserialize<TunRecovery>(plain);}
+            try
+            {
+                using var document=JsonDocument.Parse(plain);
+                if(document.RootElement.ValueKind!=JsonValueKind.Object ||
+                    !document.RootElement.TryGetProperty(nameof(TunRecovery.DeviceLaunchAttempted),out var armed) ||
+                    armed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    return new(StaleTunState.Unknown,Code:"legacy-launch-state-missing");
+                record=JsonSerializer.Deserialize<TunRecovery>(plain);
+            }
             finally {CryptographicOperations.ZeroMemory(plain);}
             if(record==null)return new(StaleTunState.Unknown,Code:"record-invalid");
             if(expected!=null && (expected.Id!=record.Id || expected.UseTap!=record.UseTap ||
