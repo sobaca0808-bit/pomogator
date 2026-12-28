@@ -86,28 +86,14 @@ public partial class MainWindow : Window
             AddLog("Сохранена запись предыдущего прокси. При запуске настройки не менялись. Для проверки выберите «Восстановить прокси».");
         if (File.Exists(LocalData.TunRecovery))
         {
+            busy=true;
+            Render();
             try
             {
-                var recovery = LocalData.Read<TunRecovery>(LocalData.TunRecovery)
-                    ?? throw new VpnError("Запись восстановления TUN повреждена.");
-                if (TunWindows.Clean(recovery))
-                {
-                    File.Delete(LocalData.TunRecovery);
-                    AddLog("После предыдущего сеанса интерфейс TUN отсутствует.");
-                }
-                else if (MessageBox.Show(this,
-                    "Остался интерфейс предыдущего сеанса TUN. Проверить его и удалить только при совпадении с записью ПОМОГАТОР?",
-                    Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
-                {
-                    busy = true;
-                    Render();
-                    using var previous = new TunSession(recovery);
-                    await previous.RestoreAsync(CancellationToken.None);
-                    AddLog("Предыдущий интерфейс TUN удалён.");
-                }
+                var review=await StaleTunRecovery.Review(LocalData.TunRecovery,true);
+                LogStaleRecovery(review);
             }
-            catch (Exception error) { ReportProblem(Explain(error)); }
-            finally { busy = false; }
+            finally {busy=false;}
         }
         try { LaunchWithWindows.IsChecked = Startup.Enabled; }
         catch { AddLog("Windows не позволила прочитать настройку автозапуска."); }
@@ -115,6 +101,23 @@ public partial class MainWindow : Window
         Render();
         if (closeRequested) { Close(); return; }
         if (StartInTray) Hide();
+    }
+
+    private void LogStaleRecovery(StaleTunReview review)
+    {
+        switch(review.State)
+        {
+            case StaleTunState.Missing: return;
+            case StaleTunState.AlreadyClean:
+                AddLog("TUN_RECOVERY ARCHIVED_ALREADY_CLEAN · Следы собственного сеанса не найдены; запись сохранена в защищённом архиве.");
+                break;
+            case StaleTunState.OwnedResidual:
+                AddLog("TUN_RECOVERY OWNED_RESIDUAL · Для удаления только собственного устройства нажмите «Восстановить TUN».");
+                break;
+            default:
+                AddLog("TUN_RECOVERY UNKNOWN · Принадлежность устройства или отсутствие собственных маршрутов не подтверждены. Запись сохранена. "+review.Code);
+                break;
+        }
     }
 
     internal void ShowFromTray()
@@ -215,15 +218,20 @@ public partial class MainWindow : Window
             Render();
             try
             {
-                var record = LocalData.Read<TunRecovery>(LocalData.TunRecovery)
-                    ?? throw new VpnError("Запись восстановления TUN повреждена.");
-                using var previous = new TunSession(record);
+                var review=await StaleTunRecovery.Review(LocalData.TunRecovery,true);
+                if(review.State!=StaleTunState.OwnedResidual || review.Record==null)
+                { LogStaleRecovery(review); return; }
+                if(MessageBox.Show(this,
+                    "Подтверждено собственное устройство предыдущего сеанса. Удалить только его? VPN не будет запускаться.",
+                    Title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                { AddLog("TUN_RECOVERY USER_DECLINED · Запись сохранена."); return; }
+                using var previous=new TunSession(review.Record);
                 await previous.RestoreAsync(CancellationToken.None);
-                AddLog("Восстановление предыдущего сеанса TUN подтверждено.");
+                AddLog("TUN_RECOVERY ARCHIVED_AFTER_EXACT_REMOVE · Восстановление собственного устройства подтверждено.");
             }
-            catch (Exception error) { ReportProblem(Explain(error)); return; }
-            finally { busy = false; Render(); if (closeRequested) Close(); }
-            if (closeRequested) return;
+            catch(Exception error){ReportProblem(Explain(error));}
+            finally {busy=false;Render();if(closeRequested)Close();}
+            return; // A recovery action never refreshes proxy settings or starts a VPN.
         }
         try
         {
@@ -282,14 +290,14 @@ public partial class MainWindow : Window
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
             ? "Для смены режима сначала отключите VPN."
             : proxy.HasRecovery ? "Есть запись восстановления прокси. Настройки не изменены. Нажмите «Восстановить прокси»."
-            : File.Exists(LocalData.TunRecovery) ? "Ожидается восстановление предыдущего TUN. Перезапустите приложение для проверки."
+            : File.Exists(LocalData.TunRecovery) ? "Запись восстановления TUN сохранена. Нажмите «Восстановить TUN» для безопасной проверки."
             : !TunWindows.SupportsWindows ? "Для TUN нужна Windows 10 22H2 x64 или новее." : "";
 
 
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
-        Repair.Content = !connected && proxy.HasRecovery ? "Восстановить прокси" : "Исправить автоматически";
+        Repair.Content = !connected && proxy.HasRecovery ? "Восстановить прокси" : !connected && File.Exists(LocalData.TunRecovery) ? "Восстановить TUN" : "Исправить автоматически";
         Repair.IsEnabled = !exampleWindow && !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification && !exampleWindow;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
