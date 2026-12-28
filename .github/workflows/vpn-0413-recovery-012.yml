@@ -77,6 +77,7 @@ jobs:
           $record=Join-Path $data 'tun-recovery.dpapi'
           if(!(Test-Path $record)){throw 'Missing prepared stale record'}
           $hash=(Get-FileHash $record).Hash
+          $exportFailures=0
           for($attempt=1;$attempt -le 2;$attempt++){
             $p=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
             $deadline=(Get-Date).AddSeconds(35)
@@ -89,15 +90,18 @@ jobs:
             if(Test-Path $record){throw 'Stale record not archived during normal startup'}
             if($p.MainWindowTitle -notmatch '^ПОМОГАТОР VPN 0\.4\.13'){throw 'Main window not observed'}
             $report=Join-Path (Resolve-Path evidence) "version-export-$attempt.txt"
-            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/Verify-0413VersionUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report
-            if($LASTEXITCODE -ne 0){throw 'Local version UI/report check failed'}
-            $found=Select-String -LiteralPath $report -SimpleMatch 'TUN_RECOVERY ARCHIVED_ALREADY_CLEAN' -Quiet
+            $journal=Join-Path (Resolve-Path evidence) "version-journal-$attempt.txt"
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery012/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal
+            if($LASTEXITCODE -ne 0){$exportFailures++;Write-Host "LOCAL_EXPORT_$attempt UNKNOWN"}
+            if(!(Test-Path $journal)){throw 'UI journal was not captured'}
+            $found=Select-String -LiteralPath $journal -SimpleMatch 'TUN_RECOVERY ARCHIVED_ALREADY_CLEAN' -Quiet
             if($found -ne ($attempt -eq 1)){throw "Unexpected recovery journal on startup $attempt"}
             $archives=@(Get-ChildItem -LiteralPath $data -File -Filter 'tun-recovery.dpapi.restored-*')
             if($archives.Count -ne 1 -or (Get-FileHash $archives[0].FullName).Hash -ne $hash){throw 'Archived exact encrypted bytes missing or duplicated'}
             if(!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0){throw 'Normal close not confirmed'}
             Write-Host "LOCAL_UI_START_$attempt PASS version=0.4.13 stale_record_absent=True archived_exact=True"
           }
+          if($exportFailures -ne 0){throw 'Report export acceptance incomplete; see per-attempt evidence'}
       - name: Verify protection unchanged, no final delivery claim
         if: always()
         shell: pwsh
