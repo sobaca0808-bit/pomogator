@@ -25,6 +25,12 @@ public partial class App : Application
             return;
         }
 #if TUN_AB_UI
+        if(e.Args.Length==2 && e.Args[0]=="--wfp006-stand")
+        {
+            ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            Shutdown(await Wfp006Stand.Run(e.Args[1]));
+            return;
+        }
         if(e.Args.Length==2 && e.Args[0]=="--tap-install-stand")
         {
             ShutdownMode=ShutdownMode.OnExplicitShutdown;
@@ -61,3 +67,4 @@ public partial class App : Application
         base.OnExit(e);
     }
 }
+
