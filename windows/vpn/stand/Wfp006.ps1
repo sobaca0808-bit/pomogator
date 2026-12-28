@@ -3,7 +3,7 @@ $root=(Get-Location).Path
 $out=Join-Path $root 'wfp006-results'
 New-Item $out -ItemType Directory -Force | Out-Null
 $protocol=Join-Path $out 'PROTOCOL.txt'
-$Scenario='outer-https'
+$Scenario='delayed-inbound'
 $salt=[guid]::NewGuid().ToString('N')
 function Write-PmtNote([string]$line) {
     $line | Add-Content -LiteralPath $protocol -Encoding utf8
@@ -126,13 +126,13 @@ function WfpEvents {
 }
 $before=Get-PmtNetworkSnapshot
 Save-PmtNetworkSnapshot 'before' $before
-$readyOK=$false;$policy=$false;$samePorts=$false;$restored=$false;$exitCode=-1
+$readyOK=$false;$policy=$false;$samePorts=$false;$uniqueBefore=$false;$policyBegin=0L;$policyEnd=0L;$restored=$false;$exitCode=-1
 try{
     $p=Start-Process "$root/ui-kit/PomogatorVpn.exe" -ArgumentList @('--wfp006-stand',('"{0}"' -f $out)) -WorkingDirectory "$root/ui-kit" -PassThru
     if(Gate 'READY' 90){
         try {
             $g=Get-Content (Join-Path $out 'PRIVATE.json') -Raw | ConvertFrom-Json
-            if($g.peer -ne '8.8.8.8' -or $g.port -ne 443 -or $g.pid -le 0 -or $g.tap -eq $g.uplink){throw 'Invalid stand gate'}
+            if($g.host -ne 'httpbin.org' -or $g.peer -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or $g.port -ne 443 -or $g.pid -le 0 -or $g.tap -eq $g.uplink){throw 'Invalid stand gate'}
             $index=[int]$g.tap
             $child=Get-Process -Id $g.pid -ErrorAction Stop
             if($child.Path -ine (Resolve-Path "$root/ui-kit/xray-tun.exe").Path){throw 'Image mismatch'}
@@ -147,22 +147,23 @@ try{
             $readyOK=$permit -and $deny -and @($during.routes | Where-Object {$_.StartsWith("$index|")}).Count -gt 0
             Write-PmtNote "GATE source=A1 matches_uplink=True tap_if=$index uplink_if=$($g.uplink) peer_permit=$permit peer_deny=$deny ready=$readyOK physical_packet_interface=UNKNOWN"
         }finally{if($readyOK){Release 'READY'}}
-        if($readyOK -and (Gate 'FIRST' 15)){
+        if($readyOK -and (Gate 'FIRST' 30)){
             $first=@()
             try{
                 $first=@(Tuple 'first_before_policy')
                 if($first.Count -eq 1){
                     # Unrelated deny only, exact test executable and unused documentation tuple.
                     $rule='PMT-WFP006-'+[guid]::NewGuid().ToString('N')
-                    $q=[Diagnostics.Stopwatch]::GetTimestamp()
+                    $q=[Diagnostics.Stopwatch]::GetTimestamp();$policyBegin=$q;$uniqueBefore=$true
                     New-NetFirewallRule -Name $rule -DisplayName $rule -Program $child.Path -Direction Outbound -Action Block -Protocol TCP -RemoteAddress '192.0.2.254' -RemotePort 9 -Profile Any -ErrorAction Stop | Out-Null
                     $r=Get-NetFirewallRule -Name $rule -ErrorAction Stop
                     $policy=$r.Action -eq 'Block' -and $r.Enabled -eq 'True'
-                    Write-PmtNote "POLICY_UNRELATED_BLOCK verified=$policy utc=$([DateTimeOffset]::UtcNow.ToString('o')) qpc_begin=$q qpc_end=$([Diagnostics.Stopwatch]::GetTimestamp())"
+                    $policyEnd=[Diagnostics.Stopwatch]::GetTimestamp()
+                    Write-PmtNote "POLICY_UNRELATED_BLOCK verified=$policy utc=$([DateTimeOffset]::UtcNow.ToString('o')) qpc_begin=$q qpc_end=$policyEnd"
                 }else{Write-PmtNote "POLICY_SKIPPED established_unique=False"}
             }catch{Write-PmtNote "POLICY_UNKNOWN $($_.Exception.GetType().Name)"}
             finally{Release 'FIRST'}
-            if(Gate 'SECOND' 15){
+            if(Gate 'SECOND' 35){
                 try{
                     $second=@(Tuple 'second_after_policy')
                     $samePorts=$first.Count -eq 1 -and $second.Count -eq 1 -and $first[0] -eq $second[0]
@@ -195,7 +196,10 @@ try{
     }
 }
 $body=if(Test-Path "$out/RESULT.txt"){Get-Content "$out/RESULT.txt" -Raw}else{''}
-$outerPass=$exitCode -eq 0 -and $readyOK -and $restored -and $http -eq '200' -and $httpExit -eq 0 -and $body -match 'OUTER_HTTPS_BOTH=True CLEAN=True'
-$reauthProof=$outerPass -and $policy -and $samePorts -and $body -match 'local_connect_reused=True'
-Write-PmtNote "OUTER_CONTROL_PASS=$outerPass SAME_SOCKET_AFTER_POLICY=$reauthProof VLESS=NOT_TESTED INNER_TUN_HTTPS=NOT_TESTED FIELD_10054=UNKNOWN RELEASE=False"
-if(!$outerPass){throw 'External TCP control or restoration not proved'}
+$outerPass=$exitCode -eq 0 -and $readyOK -and $restored -and $http -eq '200' -and $httpExit -eq 0 -and $body -match 'OUTER_DELAY_HTTPS=True CLEAN=True'
+$writeQ=0L;$readQ=0L
+if($body -match 'ACTIVE_REQUEST_WRITTEN TLS_VALIDATED=True write_qpc=(\d+)'){$writeQ=[long]$Matches[1]}
+if($body -match 'ACTIVE_FIRST_READ first_qpc=(\d+)'){$readQ=[long]$Matches[1]}
+$window=$uniqueBefore -and $policy -and $writeQ -gt 0 -and $policyBegin -ge $writeQ -and $policyEnd -gt $policyBegin -and $readQ -gt $policyEnd
+Write-PmtNote "OUTER_DELAY_CONTROL_PASS=$outerPass POLICY_IN_REQUEST_READ_WINDOW=$window OUTER_ESTABLISHED_UNIQUE=$uniqueBefore VLESS=NOT_TESTED INNER_TUN_HTTPS=NOT_TESTED FIELD_10054=UNKNOWN RELEASE=False"
+if(!$outerPass -or !$window){throw 'Delayed control, policy window or restoration not proved'}

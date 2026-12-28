@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -15,8 +16,8 @@ namespace Pomogator.Vpn;
 // All TUN input is blackholed. No public listening socket or unscoped freedom outbound.
 internal static class Wfp006Stand
 {
-    private static readonly IPAddress Peer = IPAddress.Parse("8.8.8.8");
-    private const string Host = "dns.google";
+    private static IPAddress Peer = IPAddress.None;
+    private const string Host = "httpbin.org";
     private static string Stamp => $"utc={DateTimeOffset.UtcNow:O} qpc={Stopwatch.GetTimestamp()} hz={Stopwatch.Frequency}";
 
     internal static async Task<int> Run(string dir)
@@ -43,6 +44,14 @@ internal static class Wfp006Stand
         TunConsole? console=null;
         bool clean=false,success=false,armed=false;
         FileStream? instance=null;
+        try
+        {
+            Peer=(await Dns.GetHostAddressesAsync(Host,AddressFamily.InterNetwork,token))
+                .First(x=>x.GetAddressBytes() is var b && !IPAddress.IsLoopback(x) &&
+                    b[0]!=0 && b[0]!=10 && b[0]!=127 && b[0]<224 &&
+                    !(b[0]==169&&b[1]==254) && !(b[0]==192&&b[1]==168) && !(b[0]==172&&b[1]>=16&&b[1]<=31));
+        }
+        catch(Exception ex){Note("BASELINE_DNS_UNKNOWN "+Describe(ex));return 3;}
         var diagnostic=new TunEngineDiagnostic(Peer,443,true);
         try
         {
@@ -65,9 +74,8 @@ internal static class Wfp006Stand
             var pre=Endpoint();
             using(var reference=await Xray.StartAsync(image,Config(id,source,uplink,pre,pre.Port,false),pre.Port,
                 token,WindowsLifetime.Attach,WindowsLifetime.OwnsLoopback,startupSeconds:15))
-            using(var client=Client(pre,reference.ProcessId,()=>{}))
             {
-                if(!await Query(client,"BEFORE",Note,token))throw new InvalidOperationException("No external HTTPS baseline");
+                if(!await Delayed(pre,reference.ProcessId,"BEFORE",Note,null,token))throw new InvalidOperationException("No delayed external HTTPS baseline");
             }
             if(!TunWindows.MatchesBaseline(snapshot,TunWindows.Capture(Peer)))throw new InvalidOperationException("Baseline changed");
             record=new TunRecovery(id,Peer.ToString(),snapshot with {SourceIpv4=source.ToString()},TunConfig.Routes(Peer),
@@ -98,24 +106,13 @@ internal static class Wfp006Stand
                 throw new InvalidOperationException("TAP readiness or identity unconfirmed");
             // Internal gate data only. Never uploaded.
             File.WriteAllText(Path.Combine(dir,"PRIVATE.json"),JsonSerializer.Serialize(new{
-                pid=engine.ProcessId,source=source.ToString(),peer=Peer.ToString(),port=443,
+                pid=engine.ProcessId,source=source.ToString(),peer=Peer.ToString(),port=443,host=Host,
                 uplink=snapshot.Uplink,tap=observed.Index,alias=observed.Alias}));
             Note($"ACTIVE tap_if={observed.Index} uplink_if={snapshot.Uplink} peer_route={observed.PeerRoute} " +
                 $"dns_route={observed.ResolverRoute} public_route={observed.InternetRoute} tap={diagnostic.Tap} gvisor={diagnostic.GVisor} exact_pnp=True");
             await Gate("READY",token);
-            int connects=0;
-            using(var client=Client(active,engine.ProcessId,()=>Interlocked.Increment(ref connects)))
-            {
-                var first=await Query(client,"ACTIVE_FIRST",Note,token);
-                int initial=Volatile.Read(ref connects);
-                Note($"FIRST_RESULT ok={first} local_connect_count={initial}");
-                await Gate("FIRST",token);
-                var second=await Query(client,"ACTIVE_SECOND",Note,token);
-                int count=Volatile.Read(ref connects);
-                Note($"SECOND_RESULT ok={second} local_connect_count={count} local_connect_reused={(initial==1&&count==1)}");
-                await Gate("SECOND",token);
-                success=first&&second;
-            }
+            success=await Delayed(active,engine.ProcessId,"ACTIVE",Note,()=>Gate("FIRST",token),token);
+            await Gate("SECOND",token);
             Note("ENGINE_STAGES "+(diagnostic.Stages??"UNKNOWN"));
             foreach(var line in diagnostic.TakeEvents())Note("ENGINE_EVENT "+line);
         }
@@ -152,7 +149,7 @@ internal static class Wfp006Stand
             instance?.Dispose();
             Note($"STOP_RESULT clean={clean} recovery_record_absent={!File.Exists(LocalData.TunRecovery)}");
         }
-        Note($"OUTER_HTTPS_BOTH={success} CLEAN={clean} RELEASE=False VLESS=NOT_TESTED INNER_TUN_HTTPS=NOT_TESTED");
+        Note($"OUTER_DELAY_HTTPS={success} CLEAN={clean} RELEASE=False VLESS=NOT_TESTED INNER_TUN_HTTPS=NOT_TESTED");
         return clean&&success?0:3;
     }
 
@@ -188,29 +185,63 @@ internal static class Wfp006Stand
         return config.ToJsonString();
     }
 
-    private static HttpClient Client(TunControlEndpoint endpoint,int pid,Action opened)=>
-        TunControlProbe.Client(endpoint,pid,Host,(_,_,_,errors)=>errors==SslPolicyErrors.None,
-            message=>{if(message=="loopback connected")opened();});
+    private static async Task<string> Header(Stream stream,CancellationToken token)
+    {
+        var b=new byte[16384];
+        for(int i=0;i<b.Length;i++)
+        {
+            await stream.ReadExactlyAsync(b.AsMemory(i,1),token);
+            if(i>=3&&b[i-3]==13&&b[i-2]==10&&b[i-1]==13&&b[i]==10)
+                return Encoding.ASCII.GetString(b,0,i+1);
+        }
+        throw new IOException("Header limit");
+    }
 
-    private static async Task<bool> Query(HttpClient client,string stage,Action<string> note,CancellationToken parent)
+    private static async Task<bool> Delayed(TunControlEndpoint ep,int pid,string stage,Action<string> note,Func<Task>? gate,CancellationToken parent)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(parent);
-        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        deadline.CancelAfter(TimeSpan.FromSeconds(28));
+        var token=deadline.Token;
         try
         {
-            using var req=new HttpRequestMessage(HttpMethod.Get,"https://"+Host+"/resolve?name=example.com&type=A"){
-                Version=HttpVersion.Version11,VersionPolicy=HttpVersionPolicy.RequestVersionExact};
-            using var response=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
-            using var body=new MemoryStream();
-            await using var stream=await response.Content.ReadAsStreamAsync(deadline.Token);
-            var buf=new byte[4096];
-            for(;;){int n=await stream.ReadAsync(buf,deadline.Token);if(n==0)break;if(body.Length+n>65536)throw new IOException("Response limit");body.Write(buf,0,n);}
-            using var json=JsonDocument.Parse(body.ToArray());
-            bool answer=json.RootElement.TryGetProperty("Status",out var status)&&status.GetInt32()==0&&
-                json.RootElement.TryGetProperty("Answer",out var records)&&records.ValueKind==JsonValueKind.Array&&
-                records.EnumerateArray().Any(x=>x.TryGetProperty("type",out var typ)&&typ.GetInt32()==1&&x.TryGetProperty("data",out var data)&&IPAddress.TryParse(data.GetString(),out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork);
-            bool ok=(int)response.StatusCode==200&&body.Length>0&&answer;
-            note($"{stage} TLS_VALIDATED=True HTTP={(int)response.StatusCode} BODY_BYTES={body.Length} DNS_A={answer} CONNECTION_CLOSE={response.Headers.ConnectionClose} PASS={ok}");
+            if(!WindowsLifetime.OwnsLoopback(ep.Port,pid))throw new IOException("Listener owner mismatch");
+            using var sock=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+            await sock.ConnectAsync(IPAddress.Loopback,ep.Port,token);
+            if(!WindowsLifetime.OwnsLoopback(ep.Port,pid))throw new IOException("Listener owner changed");
+            using var stream=new NetworkStream(sock);
+            var auth=Convert.ToBase64String(Encoding.UTF8.GetBytes(ep.User+":"+ep.Password));
+            string authority=ep.Destination+":"+ep.DestinationPort;
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"),token);
+            if(!(await Header(stream,token)).StartsWith("HTTP/1.1 200 ") )throw new IOException("CONNECT rejected");
+            using var tls=new SslStream(stream);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{TargetHost=Host},token);
+            string nonce=Guid.NewGuid().ToString("N");
+            await tls.WriteAsync(Encoding.ASCII.GetBytes($"GET /delay/8?run={nonce} HTTP/1.1\r\nHost: {Host}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"),token);
+            var written=Stopwatch.GetTimestamp();
+            note($"{stage}_REQUEST_WRITTEN TLS_VALIDATED=True write_qpc={written}");
+            async Task<(string,long)> ReadHeader()
+            {
+                byte[] first=new byte[1];
+                await tls.ReadExactlyAsync(first,token);
+                long q=Stopwatch.GetTimestamp();
+                note($"{stage}_FIRST_READ first_qpc={q} elapsed_ms={(q-written)*1000.0/Stopwatch.Frequency:F1}");
+                return (Encoding.ASCII.GetString(first)+await Header(tls,token),q);
+            }
+            var pending=ReadHeader();
+            if(gate!=null)await gate();
+            var (header,firstQ)=await pending;
+            var line=header.Split("\r\n");
+            var code=line[0].Split(' ');
+            if(code.Length<2||!int.TryParse(code[1],out int status))throw new IOException("HTTP status unknown");
+            var lenHeader=line.SingleOrDefault(x=>x.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase));
+            if(lenHeader==null||!int.TryParse(lenHeader.Split(':',2)[1].Trim(),out int length)||length<=0||length>65536)
+                throw new IOException("Content length unavailable or out of bounds");
+            var body=new byte[length];await tls.ReadExactlyAsync(body,token);
+            using var json=JsonDocument.Parse(body);
+            bool echo=json.RootElement.TryGetProperty("args",out var args)&&args.TryGetProperty("run",out var run)&&run.GetString()==nonce;
+            double elapsed=(firstQ-written)*1000.0/Stopwatch.Frequency;
+            bool ok=status==200&&echo&&elapsed>=6000;
+            note($"{stage}_RESULT HTTP={status} BODY_BYTES={length} REQUEST_ECHO={echo} delayed_ms={elapsed:F1} PASS={ok}");
             return ok;
         }
         catch(Exception ex){note(stage+" FAIL "+Describe(ex));return false;}

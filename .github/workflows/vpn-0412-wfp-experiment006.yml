@@ -1,4 +1,4 @@
-name: 0.4.12 experiment 006 independent external TCP control
+name: 0.4.12 experiment 006 delayed external response control
 on:
   push:
     branches: [test/0412-wfp-experiment-006]
@@ -94,7 +94,7 @@ jobs:
           $dsig=Get-AuthenticodeSignature -LiteralPath $cat[0].FullName
           Write-Host "TAP_DRIVER_VERSION=$($drivers[0].Version) CAT=$($dsig.Status) PUBLISHER=$($dsig.SignerCertificate.Subject)"
           if($dsig.Status -ne 'Valid' -or $dsig.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher'){throw 'Driver signature unverified'}
-      - name: Outer TCP/TLS before and during TAP, then restore
+      - name: Delayed external response during policy change, then restore
         shell: pwsh
         run: ./windows/vpn/stand/Wfp006.ps1
       - name: Protection remains active after the test
