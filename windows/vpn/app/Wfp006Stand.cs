@@ -48,10 +48,15 @@ internal static class Wfp006Stand
         FileStream? instance=null;
         try
         {
-            Peer=(await Dns.GetHostAddressesAsync(Host,AddressFamily.InterNetwork,token))
-                .First(x=>x.GetAddressBytes() is var b && !IPAddress.IsLoopback(x) &&
-                    b[0]!=0 && b[0]!=10 && b[0]!=127 && b[0]<224 &&
-                    !(b[0]==169&&b[1]==254) && !(b[0]==192&&b[1]==168) && !(b[0]==172&&b[1]>=16&&b[1]<=31));
+            var pinned=Environment.GetEnvironmentVariable("PMT_WFP008_PEER");
+            if(!IPAddress.TryParse(pinned,out var chosen)||chosen.AddressFamily!=AddressFamily.InterNetwork)
+                throw new InvalidOperationException("Pinned public peer absent");
+            var b=chosen.GetAddressBytes();
+            if(IPAddress.IsLoopback(chosen)||b[0]==0||b[0]==10||b[0]==127||b[0]>=224||
+                b[0]==169&&b[1]==254||b[0]==192&&b[1]==168||b[0]==172&&b[1]>=16&&b[1]<=31)
+                throw new InvalidOperationException("Pinned public peer not unicast");
+            Peer=chosen;
+
         }
         catch(Exception ex){Note("BASELINE_DNS_UNKNOWN "+Describe(ex));return 3;}
         var diagnostic=new TunEngineDiagnostic(Peer,443,true);
@@ -115,6 +120,12 @@ internal static class Wfp006Stand
             await Gate("READY",token);
             success=await Delayed(active,engine.ProcessId,source,"ACTIVE",Note,token);
             await Gate("SECOND",token); // also reached when CONNECT or TLS fails
+            if(success && Environment.GetEnvironmentVariable("PMT_WFP008_VARIANT")=="B")
+            {
+                bool vetoResult=await Delayed(active,engine.ProcessId,source,"VETO",Note,token,()=>Gate("VETO_READY",token));
+                Note($"VETO_HTTPS_PASS={vetoResult}");
+                await Gate("VETO_DONE",token);
+            }
             Note("ENGINE_STAGES "+(diagnostic.Stages??"UNKNOWN"));
             foreach(var line in diagnostic.TakeEvents())Note("ENGINE_EVENT "+line);
         }
@@ -199,7 +210,7 @@ internal static class Wfp006Stand
         throw new IOException("Header limit");
     }
 
-    private static async Task<bool> Delayed(TunControlEndpoint ep,int pid,IPAddress source,string stage,Action<string> note,CancellationToken parent)
+    private static async Task<bool> Delayed(TunControlEndpoint ep,int pid,IPAddress source,string stage,Action<string> note,CancellationToken parent,Func<Task>? gate=null)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(parent);
         deadline.CancelAfter(TimeSpan.FromSeconds(28));
@@ -255,7 +266,9 @@ internal static class Wfp006Stand
                 return (Encoding.ASCII.GetString(first)+await Header(tls,token),q);
             }
             phase="https-response";
-            var (header,firstQ)=await ReadHeader();
+            var pending=ReadHeader();
+            if(gate!=null)await gate();
+            var (header,firstQ)=await pending;
             var line=header.Split("\r\n");
             var code=line[0].Split(' ');
             if(code.Length<2||!int.TryParse(code[1],out int status))throw new IOException("HTTP status unknown");
