@@ -1,0 +1,121 @@
+name: 0.4.12 experiment 007 exact stage external response
+on:
+  push:
+    branches: [test/0412-wfp-experiment-007]
+    paths:
+      - '.github/workflows/vpn-0412-wfp-experiment007.yml'
+      - 'windows/vpn/app/Wfp006Stand.cs'
+      - 'windows/vpn/app/App.xaml.cs'
+      - 'windows/vpn/stand/Wfp007.ps1'
+      - 'windows/vpn/stand/Wfp004Reader.cpp'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  external-tcp:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Verify protection before testing
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
+      - name: Fetch and verify exact candidate, no new engine build or release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18008303304/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile exact-0412.zip
+          if((Get-FileHash exact-0412.zip).Hash -ne '9050A8FB161388CA6C22FF05455106A1B37FF23A52954F9F0538EDAA71E464BF'){throw 'Exact archive hash mismatch'}
+          Expand-Archive -LiteralPath exact-0412.zip -DestinationPath ui-kit
+          if((Get-FileHash ui-kit/xray-tun.exe).Hash -ne 'DA1FB43D4BF25EA4C768AA930DF370FD4B8C0B8722C01EB696CC9D4C172BF310'){throw 'Exact native engine hash mismatch'}
+          $msi='ui-kit/drivers/OpenVPN-2.7.10-I001-amd64.msi'
+          $hash=(Get-FileHash $msi).Hash
+          $sig=Get-AuthenticodeSignature -LiteralPath $msi
+          Write-Host "MSI_SHA=$hash AUTHENTICODE=$($sig.Status) PUBLISHER=$($sig.SignerCertificate.Subject)"
+          if($hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\.,'){throw 'Official package trust gate'}
+          Start-MpScan -ScanType CustomScan -ScanPath (Resolve-Path ui-kit).Path
+          if(@(Get-MpThreatDetection | Where-Object {$_.Resources -match 'ui-kit'}).Count){throw 'Defender detection: stop'}
+          Write-Host 'EXACT_CANDIDATE_SHA256 VERIFIED'
+      - name: Build only runner fixture mode, preserve native engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=true -o ui-build
+          Copy-Item ui-build/PomogatorVpn.dll,ui-build/Core.dll ui-kit/ -Force
+          if((Get-FileHash ui-kit/xray-tun.exe).Hash -ne 'DA1FB43D4BF25EA4C768AA930DF370FD4B8C0B8722C01EB696CC9D4C172BF310'){throw 'Engine changed'}
+      - name: Build read-only native WFP SDK reader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $vs=& "$([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if(!$vs){throw 'Windows SDK C++ compiler unavailable'}
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          & cl.exe /nologo /EHsc windows\vpn\stand\Wfp004Reader.cpp /Fe:wfp004-reader.exe
+          if($LASTEXITCODE -ne 0 -or !(Test-Path wfp004-reader.exe)){throw 'WFP reader build failed'}
+      - name: Clean host — real 0.4.11 installation code, decline and accept; no manual setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Not disposable stand'}
+          $os=Get-CimInstance Win32_OperatingSystem
+          Write-Host "WINDOWS $($os.Caption) $($os.Version)"
+          if(@(Get-Service -Name 'OpenVPN*' -ErrorAction SilentlyContinue).Count -or @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -match '(?i)TAP-Windows|OpenVPN').Count){throw 'Unexpected pre-existing TAP/OpenVPN'}
+          $before=@(Get-WindowsDriver -Online | Select-Object -ExpandProperty Driver)
+          $report=Join-Path (Get-Location) TAP-INSTALL-REPORT.txt
+          $p=Start-Process ui-kit/PomogatorVpn.exe -ArgumentList @('--tap-install-stand',('"{0}"' -f $report)) -WorkingDirectory (Resolve-Path ui-kit) -PassThru
+          if(!$p.WaitForExit(240000)){
+            if(Test-Path $report){Get-Content $report | Write-Host}
+            Get-ChildItem $env:ProgramFiles -Directory -Filter 'PomogatorTapSetup-*' | ForEach-Object {
+              $l=Join-Path $_.FullName install.log
+              if(Test-Path $l){Get-Content $l -Tail 500 | Select-String -Pattern 'Action start [^:]+: [A-Za-z0-9_]+\.|Action ended [^:]+: [A-Za-z0-9_]+\. Return value [0-9]+\.' | ForEach-Object {$_.Matches.Value} | Select-Object -Last 20 | Write-Host}
+            }
+            throw 'Installer outcome unconfirmed; no further action'
+          }
+          if(Test-Path $report){Get-Content $report | Write-Host}
+          if($p.ExitCode -ne 0 -or !(Select-String -Quiet -LiteralPath $report -Pattern '^TAP_INSTALL_STAND_PASS$')){throw "Application setup failed: $($p.ExitCode)"}
+          $ctl=Join-Path $env:ProgramFiles 'OpenVPN/bin/tapctl.exe'
+          $sig=Get-AuthenticodeSignature -LiteralPath $ctl
+          $hash=(Get-FileHash $ctl).Hash
+          Write-Host "INSTALLED_TOOL SHA=$hash AUTHENTICODE=$($sig.Status)"
+          if($sig.Status -ne 'Valid' -or $hash -ne '74C5A202DA94902CAE874B342C59DEE40F0D999A1A3A551730C557E54FCDAB9B'){throw 'Installed tool not confirmed'}
+          $drivers=@(Get-WindowsDriver -Online | Where-Object {$before -notcontains $_.Driver -and $_.OriginalFileName -and (Test-Path $_.OriginalFileName) -and (Get-Content $_.OriginalFileName -Raw) -match '(?im)^\s*%[^%]+%\s*=\s*[^,]+,\s*(?:root\\)?tap0901\s*(?:;.*)?$'})
+          if($drivers.Count -ne 1){throw 'TAP driver not uniquely installed'}
+          $cat=@(Get-ChildItem (Split-Path $drivers[0].OriginalFileName) -Filter '*.cat' -File)
+          if($cat.Count -ne 1){throw 'No unique CAT'}
+          $dsig=Get-AuthenticodeSignature -LiteralPath $cat[0].FullName
+          Write-Host "TAP_DRIVER_VERSION=$($drivers[0].Version) CAT=$($dsig.Status) PUBLISHER=$($dsig.SignerCertificate.Subject)"
+          if($dsig.Status -ne 'Valid' -or $dsig.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher'){throw 'Driver signature unverified'}
+      - name: Exact stage and WFP evidence before rollback
+        shell: pwsh
+        run: ./windows/vpn/stand/Wfp007.ps1
+      - name: Protection remains active after the test
+        if: always()
+        shell: pwsh
+        run: |
+          $s=Get-MpComputerStatus
+          $s | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled | ConvertTo-Json
+          if(!$s.AntivirusEnabled -or !$s.RealTimeProtectionEnabled -or !$s.OnAccessProtectionEnabled){throw 'Protection not verified'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: experiment-007-evidence
+          path: |
+            delivery-report/defender-status.json
+            TAP-INSTALL-REPORT.txt
+            wfp007-results/RESULT.txt
+            wfp007-results/PROTOCOL.txt
+            wfp007-results/before.json
+            wfp007-results/during.json
+            wfp007-results/after.json
+          if-no-files-found: warn
+

@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Runtime.InteropServices;
 
 namespace Pomogator.Vpn;
 
@@ -27,7 +28,8 @@ internal static class Wfp006Stand
            Environment.GetEnvironmentVariable("PMT_WFP006_STAND")!="1" || !TunWindows.Administrator()) return 90;
         Directory.CreateDirectory(dir);
         var report=Path.Combine(dir,"RESULT.txt");
-        void Note(string line) => File.AppendAllText(report,Stamp+" "+line+Environment.NewLine);
+        var noteLock=new object();
+        void Note(string line){lock(noteLock)File.AppendAllText(report,Stamp+" "+line+Environment.NewLine);}
         async Task Gate(string name, CancellationToken token)
         {
             File.WriteAllText(Path.Combine(dir,name+".tmp"),Stamp);
@@ -75,7 +77,7 @@ internal static class Wfp006Stand
             using(var reference=await Xray.StartAsync(image,Config(id,source,uplink,pre,pre.Port,false),pre.Port,
                 token,WindowsLifetime.Attach,WindowsLifetime.OwnsLoopback,startupSeconds:15))
             {
-                if(!await Delayed(pre,reference.ProcessId,"BEFORE",Note,null,token))throw new InvalidOperationException("No delayed external HTTPS baseline");
+                if(!await Delayed(pre,reference.ProcessId,source,"BEFORE",Note,token))throw new InvalidOperationException("No delayed external HTTPS baseline");
             }
             if(!TunWindows.MatchesBaseline(snapshot,TunWindows.Capture(Peer)))throw new InvalidOperationException("Baseline changed");
             record=new TunRecovery(id,Peer.ToString(),snapshot with {SourceIpv4=source.ToString()},TunConfig.Routes(Peer),
@@ -111,8 +113,8 @@ internal static class Wfp006Stand
             Note($"ACTIVE tap_if={observed.Index} uplink_if={snapshot.Uplink} peer_route={observed.PeerRoute} " +
                 $"dns_route={observed.ResolverRoute} public_route={observed.InternetRoute} tap={diagnostic.Tap} gvisor={diagnostic.GVisor} exact_pnp=True");
             await Gate("READY",token);
-            success=await Delayed(active,engine.ProcessId,"ACTIVE",Note,()=>Gate("FIRST",token),token);
-            await Gate("SECOND",token);
+            success=await Delayed(active,engine.ProcessId,source,"ACTIVE",Note,token);
+            await Gate("SECOND",token); // also reached when CONNECT or TLS fails
             Note("ENGINE_STAGES "+(diagnostic.Stages??"UNKNOWN"));
             foreach(var line in diagnostic.TakeEvents())Note("ENGINE_EVENT "+line);
         }
@@ -197,24 +199,49 @@ internal static class Wfp006Stand
         throw new IOException("Header limit");
     }
 
-    private static async Task<bool> Delayed(TunControlEndpoint ep,int pid,string stage,Action<string> note,Func<Task>? gate,CancellationToken parent)
+    private static async Task<bool> Delayed(TunControlEndpoint ep,int pid,IPAddress source,string stage,Action<string> note,CancellationToken parent)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(parent);
         deadline.CancelAfter(TimeSpan.FromSeconds(28));
         var token=deadline.Token;
+        string phase="listener-owner";
+        using var sampling=new CancellationTokenSource();
+        var samplerReady=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sampler=Task.Run(()=>SampleTcp(pid,source,stage,note,samplerReady,sampling.Token));
+        long begin=DateTime.UtcNow.ToFileTimeUtc();
         try
         {
+            if(!await samplerReady.Task.WaitAsync(token))throw new IOException("TCP sample unavailable");
+            begin=DateTime.UtcNow.ToFileTimeUtc();
+            note($"{stage}_ATTEMPT_BEGIN ft={begin} pid={pid} localhost_listener={ep.Port}");
             if(!WindowsLifetime.OwnsLoopback(ep.Port,pid))throw new IOException("Listener owner mismatch");
+            phase="loopback-connect";
             using var sock=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+            sock.Bind(new IPEndPoint(IPAddress.Loopback,0));
+            note($"{stage}_LOCAL_BOUND port={((IPEndPoint)sock.LocalEndPoint!).Port} listener={ep.Port}");
             await sock.ConnectAsync(IPAddress.Loopback,ep.Port,token);
+            note($"{stage}_LOCAL_CONNECTED");
+            phase="listener-recheck";
             if(!WindowsLifetime.OwnsLoopback(ep.Port,pid))throw new IOException("Listener owner changed");
             using var stream=new NetworkStream(sock);
             var auth=Convert.ToBase64String(Encoding.UTF8.GetBytes(ep.User+":"+ep.Password));
             string authority=ep.Destination+":"+ep.DestinationPort;
+            phase="connect-write";
             await stream.WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"),token);
-            if(!(await Header(stream,token)).StartsWith("HTTP/1.1 200 ") )throw new IOException("CONNECT rejected");
+            note($"{stage}_CONNECT_WRITTEN");
+            phase="connect-response";
+            var connectHeader=await Header(stream,token);
+            var c=connectHeader.Split("\r\n")[0].Split(' ');
+            var version=c.Length>=2 && (c[0]=="HTTP/1.0"||c[0]=="HTTP/1.1")?c[0]:"UNKNOWN";
+            int connectCode=0; if(c.Length>=2)int.TryParse(c[1],out connectCode);
+            note($"{stage}_CONNECT_RESPONSE version={version} status={connectCode}");
+            if(version=="UNKNOWN"||connectCode!=200)throw new IOException("CONNECT rejected");
+            phase="tls-handshake";
+            note($"{stage}_TLS_BEGIN");
             using var tls=new SslStream(stream);
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{TargetHost=Host},token);
+            note($"{stage}_TLS_OK protocol={tls.SslProtocol}");
+            phase="https-write";
             string nonce=Guid.NewGuid().ToString("N");
             await tls.WriteAsync(Encoding.ASCII.GetBytes($"GET /delay/8?run={nonce} HTTP/1.1\r\nHost: {Host}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"),token);
             var written=Stopwatch.GetTimestamp();
@@ -227,15 +254,15 @@ internal static class Wfp006Stand
                 note($"{stage}_FIRST_READ first_qpc={q} elapsed_ms={(q-written)*1000.0/Stopwatch.Frequency:F1}");
                 return (Encoding.ASCII.GetString(first)+await Header(tls,token),q);
             }
-            var pending=ReadHeader();
-            if(gate!=null)await gate();
-            var (header,firstQ)=await pending;
+            phase="https-response";
+            var (header,firstQ)=await ReadHeader();
             var line=header.Split("\r\n");
             var code=line[0].Split(' ');
             if(code.Length<2||!int.TryParse(code[1],out int status))throw new IOException("HTTP status unknown");
             var lenHeader=line.SingleOrDefault(x=>x.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase));
             if(lenHeader==null||!int.TryParse(lenHeader.Split(':',2)[1].Trim(),out int length)||length<=0||length>65536)
                 throw new IOException("Content length unavailable or out of bounds");
+            phase="https-body";
             var body=new byte[length];await tls.ReadExactlyAsync(body,token);
             using var json=JsonDocument.Parse(body);
             bool echo=json.RootElement.TryGetProperty("args",out var args)&&args.TryGetProperty("run",out var run)&&run.GetString()==nonce;
@@ -244,7 +271,86 @@ internal static class Wfp006Stand
             note($"{stage}_RESULT HTTP={status} BODY_BYTES={length} REQUEST_ECHO={echo} delayed_ms={elapsed:F1} PASS={ok}");
             return ok;
         }
-        catch(Exception ex){note(stage+" FAIL "+Describe(ex));return false;}
+        catch(Exception ex){note(stage+" FAIL phase="+phase+" "+Describe(ex));return false;}
+        finally
+        {
+            note($"{stage}_ATTEMPT_END ft={DateTime.UtcNow.ToFileTimeUtc()} phase={phase}");
+            sampling.Cancel();
+            try{await sampler;}catch(Exception ex){note(stage+"_TCP_SAMPLER_ERROR "+Describe(ex));}
+        }
+    }
+    // Read-only, test-only IP Helper snapshot. Addresses are compared in memory.
+    private readonly record struct SampleRow(int Port,int State,string Source);
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(IntPtr table,ref int size,[MarshalAs(UnmanagedType.Bool)] bool order,uint family,uint tableClass,uint reserved);
+    private static int Port(IntPtr p,int offset)=>(ushort)IPAddress.NetworkToHostOrder((short)Marshal.ReadInt32(p,offset));
+    private static SampleRow[]? SnapshotTcp(int pid,IPAddress source)
+    {
+        int size=0;
+        if(GetExtendedTcpTable(IntPtr.Zero,ref size,false,2,5,0)!=122)return null;
+        int target=BitConverter.ToInt32(Peer.GetAddressBytes()), local=BitConverter.ToInt32(source.GetAddressBytes());
+        for(int i=0;i<3 && size>=4 && size<16*1024*1024;i++)
+        {
+            int cap=size;var ptr=Marshal.AllocHGlobal(cap);
+            try
+            {
+                uint status=GetExtendedTcpTable(ptr,ref size,false,2,5,0);
+                if(status==122)continue;
+                if(status!=0)return null;
+                int count=Marshal.ReadInt32(ptr);
+                if(count<0||count>(cap-4)/24)return null;
+                var list=new List<SampleRow>();
+                for(int n=0;n<count;n++)
+                {
+                    var r=IntPtr.Add(ptr,4+n*24);
+                    if(Marshal.ReadInt32(r,20)!=pid||Marshal.ReadInt32(r,12)!=target||Port(r,16)!=443)continue;
+                    int addr=Marshal.ReadInt32(r,4);
+                    list.Add(new(Port(r,8),Marshal.ReadInt32(r),addr==local?"A1":addr==0?"UNASSIGNED":"OTHER"));
+                }
+                return list.ToArray();
+            }
+            finally{Marshal.FreeHGlobal(ptr);}
+        }
+        return null;
+    }
+    private static async Task SampleTcp(int pid,IPAddress source,string stage,Action<string> note,TaskCompletionSource<bool> ready,CancellationToken token)
+    {
+        int samples=0,errors=0;long last=0,maxGap=0;
+        HashSet<SampleRow> existing=new(),previous=new();
+        try
+        {
+            var initial=SnapshotTcp(pid,source);
+            if(initial==null){ready.TrySetResult(false);return;}
+            existing=initial.ToHashSet();previous=existing;
+            foreach(var r in existing)note($"{stage}_TCP_BASELINE pid={pid} port={r.Port} state={r.State} source={r.Source}");
+            ready.TrySetResult(true);
+            while(!token.IsCancellationRequested)
+            {
+                long q=Stopwatch.GetTimestamp();
+                if(last!=0)maxGap=Math.Max(maxGap,q-last);
+                last=q;
+                var rows=SnapshotTcp(pid,source);
+                if(rows==null){errors++;}
+                else
+                {
+                    samples++;
+                    var current=rows.ToHashSet();
+                    long ft=DateTime.UtcNow.ToFileTimeUtc();
+                    foreach(var r in current.Except(previous))
+                    {
+                        bool old=existing.Any(x=>x.Port==r.Port);
+                        note($"{stage}_TCP_ROW ft={ft} pid={pid} port={r.Port} state={r.State} source={r.Source} peer=A2:443 baseline_port={old}");
+                    }
+                    foreach(var r in previous.Except(current))
+                        note($"{stage}_TCP_GONE ft={ft} pid={pid} port={r.Port} state={r.State} source={r.Source}");
+                    previous=current;
+                }
+                await Task.Delay(8,token);
+            }
+        }
+        catch(OperationCanceledException)when(token.IsCancellationRequested){}
+        catch(Exception ex){errors++;note(stage+"_TCP_SAMPLER_ERROR "+Describe(ex));}
+        finally{ready.TrySetResult(false);note($"{stage}_TCP_SUMMARY samples={samples} errors={errors} max_gap_qpc={maxGap} hz={Stopwatch.Frequency} loss=UNKNOWN");}
     }
     private static string Describe(Exception e)
     {
