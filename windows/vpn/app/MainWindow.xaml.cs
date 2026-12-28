@@ -49,10 +49,14 @@ public partial class MainWindow : Window
     private long nextHealthCheck;
     private bool busy, storageReady, closeRequested, verifying, manualVerification, measuring;
 
+    // Assembly version comes from PomogatorVpn.csproj; all visible/report labels share it.
+    private static readonly string ProductLabel = "ПОМОГАТОР VPN " + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+
     public MainWindow()
     {
         InitializeComponent();
-        Title = "ПОМОГАТОР VPN 0.4.13 · TAP / Wintun · VLESS";
+        Title = ProductLabel + " · TAP / Wintun · VLESS";
+        VersionText.Text = "Версия " + typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         Servers.ItemsSource = ProfilesList;
         Connection.Changed += Render;
         Loaded += Ready;
@@ -66,6 +70,7 @@ public partial class MainWindow : Window
     private async void Ready(object sender, RoutedEventArgs e)
     {
         if (Tray != null) return;
+        AddLog(ProductLabel);
         Tray = new TrayIcon(() => Dispatcher.BeginInvoke(ShowFromTray),
             () => Dispatcher.BeginInvoke(async () => await StopFromUi()), () => Dispatcher.BeginInvoke(Close));
         try
@@ -1419,7 +1424,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var header = new[] { "ПОМОГАТОР VPN 0.4.12", Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
+            var header = new[] { ProductLabel, Status.Text, CoreCheck.Text, ProxyCheck.Text, TrafficCheck.Text,
                 SystemCheck.Text, TunCheck.Text, CheckedAt.Text, "" };
             var observations = tunObservation?.Lines() ?? Enumerable.Empty<string>();
             var probes = tunChecks?.Lines() ?? Enumerable.Empty<string>();
