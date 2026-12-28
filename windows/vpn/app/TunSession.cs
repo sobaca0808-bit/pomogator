@@ -76,7 +76,9 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     internal async Task RestoreAsync(CancellationToken token)
     {
         var saved=SavedRecovery();
-        var review=await StaleTunRecovery.Review(LocalData.TunRecovery,false);
+        if(!string.Equals(Record.PnpInstanceId,saved.PnpInstanceId,StringComparison.OrdinalIgnoreCase) || Record.TapGuid!=saved.TapGuid)
+            throw new VpnError("Запись восстановления TUN изменилась после согласия.");
+        var review=await StaleTunRecovery.Review(LocalData.TunRecovery,false,saved);
         if(review.Record==null || !SamePlan(saved,review.Record) ||
             !string.Equals(saved.PnpInstanceId,review.Record.PnpInstanceId,StringComparison.OrdinalIgnoreCase))
             throw new VpnError("Принадлежность записи восстановления TUN не подтверждена; запись сохранена.");
@@ -87,7 +89,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
         }
         else if(review.State!=StaleTunState.AlreadyClean)
             throw new VpnError("Состояние TUN не подтверждено; запись восстановления сохранена.");
-        var final=await StaleTunRecovery.Review(LocalData.TunRecovery,true);
+        var final=await StaleTunRecovery.Review(LocalData.TunRecovery,true,saved);
         if(final.State!=StaleTunState.AlreadyClean || final.ArchivePath==null)
             throw new VpnError("Полное отсутствие компонентов сеанса не подтверждено; запись восстановления сохранена.");
     }
