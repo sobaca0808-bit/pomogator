@@ -41,10 +41,12 @@ internal static class Wfp006Stand
         TunRecovery? record=null;
         Xray? engine=null;
         TunConsole? console=null;
-        bool clean=false,success=false;
+        bool clean=false,success=false,armed=false;
+        FileStream? instance=null;
         var diagnostic=new TunEngineDiagnostic(Peer,443,true);
         try
         {
+            instance=LocalData.Lock(); // same initialization and exclusion as the normal UI
             if(File.Exists(LocalData.TunRecovery)||TunWindows.OtherVpn()||SystemProxy.AnyInUse())
                 throw new InvalidOperationException("Stand is not clean");
             var snapshot=TunWindows.Capture(Peer);
@@ -71,12 +73,16 @@ internal static class Wfp006Stand
             record=new TunRecovery(id,Peer.ToString(),snapshot with {SourceIpv4=source.ToString()},TunConfig.Routes(Peer),
                 DeviceLaunchAttempted:true,UseTap:true);
             if(!TunWindows.Vacant(record with {DeviceLaunchAttempted=false}))throw new InvalidOperationException("Adapter not vacant");
+            diagnostic.HelperStage("arm-recovery");
             LocalData.Save(LocalData.TunRecovery,record);
+            armed=true;
+            diagnostic.HelperStage("tap-create");
             record=await TunWindows.CreateTap(record,token);
             LocalData.Save(LocalData.TunRecovery,record);
             var active=Endpoint();
             int ready;
             do{ready=Xray.FreePort();}while(ready==active.Port);
+            diagnostic.HelperStage("native-start");
             console=new TunConsole();
             engine=await Xray.StartAsync(image,Config(id,source,uplink,active,ready,true),ready,token,
                 WindowsLifetime.Attach,WindowsLifetime.OwnsLoopback,inheritConsole:true,startupSeconds:30,
@@ -127,7 +133,7 @@ internal static class Wfp006Stand
                 Note("STOP_BEGIN");
                 try{if(engine!=null && console!=null)engine.RequestGracefulStop(console.Signal);}
                 finally{try{engine?.Dispose();}finally{console?.Dispose();}}
-                if(record!=null)
+                if(armed && record!=null)
                 {
                     if(TunWindows.Clean(record) || await TunWindows.Recover(record,reason=>Note("RECOVERY "+reason)))
                     {
@@ -143,6 +149,7 @@ internal static class Wfp006Stand
                 else clean=!File.Exists(LocalData.TunRecovery);
             }
             catch(Exception ex){Note("RECOVERY_ERROR "+Describe(ex));clean=false;}
+            instance?.Dispose();
             Note($"STOP_RESULT clean={clean} recovery_record_absent={!File.Exists(LocalData.TunRecovery)}");
         }
         Note($"OUTER_HTTPS_BOTH={success} CLEAN={clean} RELEASE=False VLESS=NOT_TESTED INNER_TUN_HTTPS=NOT_TESTED");
