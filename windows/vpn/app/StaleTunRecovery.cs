@@ -27,7 +27,7 @@ internal static class StaleTunRecovery
     // The production caller holds the application's exclusive instance lock.
     // The archive remains DPAPI encrypted, in the same directory; no overwrite.
     // Test callers use a disposable file, never the owner's profiles.
-    internal static async Task<StaleTunReview> Review(string path, bool archiveClean)
+    internal static async Task<StaleTunReview> Review(string path, bool archiveClean, TunRecovery? expected = null)
     {
         try
         {
@@ -39,6 +39,10 @@ internal static class StaleTunRecovery
             try {record=JsonSerializer.Deserialize<TunRecovery>(plain);}
             finally {CryptographicOperations.ZeroMemory(plain);}
             if(record==null)return new(StaleTunState.Unknown,Code:"record-invalid");
+            if(expected!=null && (expected.Id!=record.Id || expected.UseTap!=record.UseTap ||
+                expected.TapGuid!=record.TapGuid || expected.Peer!=record.Peer ||
+                !string.Equals(expected.PnpInstanceId,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase)))
+                return new(StaleTunState.Unknown,Code:"record-session-changed");
             var state=await TunWindows.InspectStale(record);
             if(!NoOtherPomogator() || !File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
                 return new(StaleTunState.Unknown,Code:"record-or-helper-changed");
