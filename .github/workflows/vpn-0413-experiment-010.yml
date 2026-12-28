@@ -1,0 +1,135 @@
+name: 0.4.13 experiment 010 delivery and version acceptance
+on:
+  push:
+    branches: [test/0413-wfp-experiment-010]
+    paths:
+      - '.github/workflows/vpn-0413-experiment-010.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Confirm exact green functional acceptance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $run=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/52396986460' -Headers $headers
+          if($run.head_sha -ne '078cf1a9150eac556a8848c91c783386f1266199' -or $run.conclusion -ne 'success'){throw 'Exact experiment 009 not accepted'}
+          $jobs=(Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/52396986460/jobs' -Headers $headers).jobs
+          foreach($scenario in @('normal','active-fault')){
+            $j=@($jobs|Where-Object {$_.name -match ('candidate-tap \('+$scenario+'\)') -and $_.conclusion -eq 'success'})
+            if($j.Count -ne 1){throw "Missing accepted $scenario"}
+            Write-Host "PROOF_JOB $scenario id=$($j[0].id) SUCCESS"
+          }
+          foreach($item in @(@{id=18091723239;scenario='normal'},@{id=18091289045;scenario='active-fault'})){
+            $name=$item.scenario
+            Invoke-WebRequest "https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/$($item.id)/zip" -Headers $headers -OutFile "$name-evidence.zip"
+            Expand-Archive -LiteralPath "$name-evidence.zip" -DestinationPath "evidence-$name"
+            $file=@(Get-ChildItem "evidence-$name" -Recurse -File -Filter NETWORK-ROLLBACK.txt)
+            if($file.Count -ne 1 -or !(Get-Content $file[0].FullName -Raw | Select-String -Quiet -Pattern "EXPERIMENT009 scenario=$name VLESS_FIXTURE_ONLY=True INNER_HTTPS=True PHYSICAL_CANARY=True RESTORE=True ACCEPTED=True FIELD_10054=UNKNOWN")){throw "Evidence mismatch $name"}
+          }
+          Write-Host 'EXACT_009_BOTH_SCENARIOS_PASS'
+      - name: Verify protection before packaging
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Protection.ps1
+      - name: Fetch verified 0.4.12 and exact experiment 008 B, no rebuild
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18008303304/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile exact-0412.zip
+          if((Get-FileHash exact-0412.zip).Hash -ne '9050A8FB161388CA6C22FF05455106A1B37FF23A52954F9F0538EDAA71E464BF'){throw 'Exact archive hash mismatch'}
+          Expand-Archive -LiteralPath exact-0412.zip -DestinationPath ui-kit
+          if((Get-FileHash ui-kit/xray-tun.exe).Hash -ne 'DA1FB43D4BF25EA4C768AA930DF370FD4B8C0B8722C01EB696CC9D4C172BF310'){throw 'Exact native engine hash mismatch'}
+          $msi='ui-kit/drivers/OpenVPN-2.7.10-I001-amd64.msi'
+          $hash=(Get-FileHash $msi).Hash
+          $sig=Get-AuthenticodeSignature -LiteralPath $msi
+          Write-Host "MSI_SHA=$hash AUTHENTICODE=$($sig.Status) PUBLISHER=$($sig.SignerCertificate.Subject)"
+          if($hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\.,'){throw 'Official package trust gate'}
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18091720218/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile exact-engine-b.zip
+          Expand-Archive -LiteralPath exact-engine-b.zip -DestinationPath engine-output
+          $engine=@(Get-ChildItem engine-output -File -Recurse -Filter xray-tun.exe)
+          if($engine.Count -ne 1 -or (Get-FileHash $engine[0].FullName).Hash -ne '461B46CFC78B16E43CD80D22C2A04F5CCF63C8E8066509241779BDAD5109FECC'){throw 'Exact experiment 008 engine B unavailable'}
+          Copy-Item $engine[0].FullName ui-kit/xray-tun.exe -Force
+          Write-Host "ENGINE_B_SHA256=$((Get-FileHash ui-kit/xray-tun.exe).Hash)"
+          if(@(Get-MpThreatDetection | Where-Object {$_.Resources -match 'ui-kit'}).Count){throw 'Defender detection: stop'}
+          Write-Host 'EXACT_CANDIDATE_SHA256 VERIFIED'
+      - name: Fetch already preserved corresponding source, no regeneration
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18091179461/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -OutFile engine-output/XRAY-TUN-SOURCE-WFP008.zip
+          $hash=(Get-FileHash engine-output/XRAY-TUN-SOURCE-WFP008.zip).Hash
+          if($hash -ne 'B02370346EA85111313B47B595F57782DFF33513BBFC99494522D984FEDC1F8F'){throw 'Exact source archive SHA mismatch'}
+          Write-Host "CORRESPONDING_SOURCE_SHA=$hash"
+      - name: Build production client and matching 0.4.13 apphost
+        shell: pwsh
+        env:
+          SOURCE_ARTIFACT_URL: https://github.com/sobaca0808-bit/pomogator/actions/runs/52397782743/artifacts/18091179461
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=false -p:UseAppHost=true -o candidate-build
+          foreach($file in @('PomogatorVpn.exe','PomogatorVpn.dll')){
+            $v=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "candidate-build/$file"))
+            if($v.ProductVersion -notmatch '^0\.4\.13(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.13(?:[.+-]|$)'){throw "Incorrect product/file version: $file $($v.ProductVersion) $($v.FileVersion)"}
+            Write-Host "BUILD_VERSION $file product=$($v.ProductVersion) file=$($v.FileVersion)"
+          }
+          python windows/vpn/stand/Build-0413-010.py
+      - name: Scan complete runtime ZIP and expanded contents before download
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Defender-0413-010.ps1 -Stage runtime
+      - uses: actions/upload-artifact@v7
+        id: candidate
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.13-win-x64.zip
+          archive: false
+          retention-days: 30
+      - name: Chrome with Safe Browsing, original artifact bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          python -m pip install websocket-client==1.8.0
+          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+      - name: Standard Explorer extraction with hash manifest
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch0413-010.ps1 -Mode Extract
+      - name: Ordinary shell launch, stop without interaction at any security warning
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch0413-010.ps1 -Mode Launch
+      - name: Protection remains active
+        if: always()
+        shell: pwsh
+        run: |
+          $s=Get-MpComputerStatus
+          $s | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled | ConvertTo-Json
+          if(!$s.AntivirusEnabled -or !$s.RealTimeProtectionEnabled -or !$s.OnAccessProtectionEnabled){throw 'Protection not verified'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: experiment-010-delivery-evidence
+          path: |
+            delivery-report/
+            runtime-stage/SHA256.txt
+          if-no-files-found: warn
+          retention-days: 30
