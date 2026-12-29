@@ -27,7 +27,9 @@ for n in ('PomogatorVpn.exe','PomogatorVpn.dll','Core.dll'):
     actual[n]=dll
 assert b'PomogatorVpn/0.4.13' in old['PomogatorVpn.deps.json']
 assert b'PomogatorVpn/0.4.13' in (pathlib.Path('candidate-build')/'PomogatorVpn.deps.json').read_bytes()
-actual['START-RU.txt']=actual['START-RU.txt']+(
+marker='\r\nПОМОГАТОР VPN 0.4.13, кандидат №010'.encode('utf-8')
+assert old['START-RU.txt'].count(marker)==1
+actual['START-RU.txt']=old['START-RU.txt'].split(marker,1)[0]+(
     '\r\nПОМОГАТОР VPN 0.4.13, кандидат №013 для личных испытаний (не подписанный коммерческий релиз). '
     'Исправлена обработка устаревшей записи восстановления TUN (№012). Ядро №008 неизменно. '
     'Функциональная приёмка на ПК Эдварда ещё не проведена. Использовать только после итоговой приёмки конкретного ZIP. '
