@@ -1,0 +1,62 @@
+name: 0.4.13 experiment 013 personal test candidate build
+on:
+  push:
+    branches: [test/0413-wfp-experiment-013]
+    paths:
+      - '.github/workflows/vpn-0413-package-013.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Confirm accepted source and fetch exact reserved ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $run=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/52404525053' -Headers $headers
+          if($run.head_sha -ne 'd411b06935bd4af8bafb3fc294c81da52a2b814f' -or $run.conclusion -ne 'success'){throw '012 proof mismatch'}
+          $run=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/52396986460' -Headers $headers
+          if($run.head_sha -ne '078cf1a9150eac556a8848c91c783386f1266199' -or $run.conclusion -ne 'success'){throw '009 proof mismatch'}
+          git diff --exit-code d411b06935bd4af8bafb3fc294c81da52a2b814f HEAD -- windows/vpn/app windows/vpn/core
+          if($LASTEXITCODE -ne 0){throw 'Application/core differs from accepted 012 source'}
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18094006587/zip' -Headers $headers -OutFile exact-010.zip
+          if((Get-FileHash exact-010.zip).Hash -ne 'AB7E884905F3E5CFCF3EFCCC11E029DA25D6E1C87C1046C67D1F7AFD0A116F68'){throw 'Exact source archive mismatch'}
+      - name: Build production client without fixtures (no VPN launch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=false -p:UseAppHost=true -o candidate-build
+          foreach($file in @('PomogatorVpn.exe','PomogatorVpn.dll')){
+            $v=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "candidate-build/$file"))
+            if($v.ProductVersion -notmatch '^0\.4\.13(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.13(?:[.+-]|$)'){throw "Incorrect product/file version: $file"}
+            Write-Host "BUILD_VERSION $file product=$($v.ProductVersion) file=$($v.FileVersion)"
+          }
+          python windows/vpn/stand/Build-0413-013.py
+      - name: Store unaccepted candidate for separate guarded acceptance
+        uses: actions/upload-artifact@v7
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.13-win-x64.zip
+          archive: false
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: experiment-013-build-evidence
+          path: |
+            delivery-report/
+            runtime-stage/SHA256.txt
+          if-no-files-found: warn
+          retention-days: 30
