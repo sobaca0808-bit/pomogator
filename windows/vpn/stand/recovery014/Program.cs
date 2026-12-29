@@ -101,17 +101,21 @@ try
           Hash(path).SequenceEqual(original) && TunWindows.Find(foreign)!=null,"completed-stop-swapped-id-refused");
     var phase=new ConnectionState();
     phase.Begin();
-    foreach(var check in Enum.GetValues<Check>())phase.Record(check,CheckResult.Passed);
+    foreach(var check in Enum.GetValues<Pomogator.Vpn.Check>())phase.Record(check,CheckResult.Passed);
     phase.Confirm(DateTimeOffset.Now,false);
     phase.BeginStop();
     phase.End(false,recoveryPending:true);
-    Check(phase.Phase==Phase.RecoveryPending && !phase.Active && phase.Result(Check.Https)==CheckResult.Passed &&
+    Check(phase.Phase==Phase.RecoveryPending && !phase.Active && phase.Result(Pomogator.Vpn.Check.Https)==CheckResult.Passed &&
           StatusPresentation.For(phase.Phase).Label.Contains("восстановление"),"successful-traffic-pending-recovery-is-not-connect-error");
     phase.ConfirmRecovery();
     Check(phase.Phase==Phase.Disconnected,"pending-recovery-confirmed");
     phase.Begin();
     phase.End(true,recoveryPending:true);
     Check(phase.Phase==Phase.Error,"genuine-error-retained");
+    Check(MainWindow.UseDiagnosticWindow(true,true,true),"diagnostic-window-by-default");
+    Check(!MainWindow.UseDiagnosticWindow(true,true,false),"continuous-only-explicit-and-all-gates");
+    Check(MainWindow.UseDiagnosticWindow(true,false,false),"continuous-denied-when-old-checks-failed");
+    Check(!MainWindow.UseDiagnosticWindow(false,true,true),"failed-example-does-not-open-diagnostic-window");
     var diagnostic=new TunEngineDiagnostic();
     diagnostic.Read("failed to retrieve response for fixture-secret");
     diagnostic.Read("failed to lookup IP fixture-secret");

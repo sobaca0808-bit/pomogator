@@ -11,7 +11,7 @@ $desc=[System.Windows.Automation.TreeScope]::Descendants
 function ByName([string]$name){return [System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,$name)}
 function ById([string]$id){return [System.Windows.Automation.PropertyCondition]::new($AE::AutomationIdProperty,$id)}
 if(!$main.Current.IsEnabled){throw 'Main window not enabled; possible unexpected modal'}
-if($main.Current.Name -notmatch '^ПОМОГАТОР VPN 0\.4\.13.*TAP / Wintun'){throw 'Title version mismatch'}
+if($main.Current.Name -notmatch '^ПОМОГАТОР VPN 0\.4\.14.*TAP / Wintun'){throw 'Title version mismatch'}
 $label=$main.FindFirst($desc,(ByName 'Версия 0.4.14'))
 if(!$label){throw 'Version label 0.4.14 not found'}
 Write-Host "VERSION_UI title=$($main.Current.Name) label=$($label.Current.Name)"
@@ -23,7 +23,7 @@ Start-Sleep -Seconds 1
 $log=$main.FindFirst($desc,(ByName 'Журнал событий'))
 if(!$log){throw 'Journal unavailable'}
 $logPattern=$log.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-if($logPattern.Current.Value -notmatch '(?m)ПОМОГАТОР VPN 0\.4\.13\s*$'){throw 'Journal version mismatch'}
+if($logPattern.Current.Value -notmatch '(?m)ПОМОГАТОР VPN 0\.4\.14\s*$'){throw 'Journal version mismatch'}
 Write-Host 'VERSION_JOURNAL PASS 0.4.14'
 [IO.File]::WriteAllText($JournalPath,$logPattern.Current.Value,[Text.Encoding]::UTF8)
 if($StartupOnly){return}

@@ -717,8 +717,8 @@ public partial class MainWindow : Window
             // Diagnostic mode retains the proven 60-second field-test behavior.
             // Longer use is explicit and requires all old DNS/HTTPS checks as well
             // as the independent packet-confirmed example.com probe.
-            exampleWindow = example is { Success: true } &&
-                (DiagnosticWindow.IsChecked!=false || tunChecks?.Success!=true);
+            exampleWindow = UseDiagnosticWindow(example is { Success:true },tunChecks?.Success==true,
+                DiagnosticWindow.IsChecked!=false);
             if(example is { Success:true } && !exampleWindow)
                 AddLog("TUN_CONTINUOUS · исходные проверки и example.com подтверждены; штатный контроль сети активен.");
             else if(example is { Success:true } && DiagnosticWindow.IsChecked==false)
@@ -905,6 +905,9 @@ public partial class MainWindow : Window
         }
         throw new VpnError("Не удалось выделить отдельные локальные порты. Повторите подключение.");
     }
+
+    internal static bool UseDiagnosticWindow(bool examplePassed,bool initialChecksPassed,bool diagnosticRequested) =>
+        examplePassed && (diagnosticRequested || !initialChecksPassed);
 
     private async Task StopFromUi()
     {
