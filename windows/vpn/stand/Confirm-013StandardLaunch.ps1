@@ -50,10 +50,77 @@ if([string]::Equals($nameText,$path,$cmp) -or [string]::Equals($fromText,$path,$
     if(![string]::Equals($reconstructed,$path,$cmp)){throw 'Reconstructed path mismatch'}
     Write-Host "DIALOG_PATH_PROOF complementary exact displayed ranges cover full path; overlap=$overlap"
 }
-$run=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -match '^&?Run$'})
-$cancel=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -eq 'Cancel'})
-if($run.Count -ne 1 -or $cancel.Count -ne 1 -or !$run[0].Current.IsEnabled){throw 'Plain Run/Cancel buttons not uniquely present'}
+# The verified Win32 dialog exposes duplicate/non-Button UIA elements on
+# this runner. Inspect actual visible enabled native button HWNDs instead.
+# Click is a single ordinary native Button activation, never a response to
+# a SmartScreen/AV/policy denial. Keep the Ask checkbox untouched.
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class VerifiedShellButtons {
+    public sealed class Item {
+        public IntPtr Handle;
+        public string Name;
+        public int Id;
+        public bool Enabled;
+    }
+    private delegate bool EnumProc(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")]private static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr p);
+    [DllImport("user32.dll")]private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")]private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")]private static extern bool IsChild(IntPtr parent,IntPtr h);
+    [DllImport("user32.dll")]private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32.dll")]private static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetClassName(IntPtr h,StringBuilder name,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="SendMessageTimeoutW")]
+    private static extern IntPtr ReadText(IntPtr h,uint msg,UIntPtr w,StringBuilder text,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("user32.dll",SetLastError=true,EntryPoint="SendMessageTimeoutW")]
+    private static extern IntPtr ButtonClick(IntPtr h,uint msg,UIntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("user32.dll")]private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")]private static extern IntPtr GetForegroundWindow();
+    public static Item[] List(IntPtr dialog,uint expectedPid){
+        var items=new List<Item>();
+        EnumChildWindows(dialog,(h,p)=>{
+            uint owner;GetWindowThreadProcessId(h,out owner);
+            var cls=new StringBuilder(128);
+            GetClassName(h,cls,cls.Capacity);
+            if(owner!=expectedPid || !IsWindowVisible(h) || cls.ToString()!="Button") return true;
+            var text=new StringBuilder(512);UIntPtr result;
+            if(ReadText(h,0x000D,(UIntPtr)text.Capacity,text,2,1000,out result)==IntPtr.Zero)
+                return true;
+            items.Add(new Item{Handle=h,Name=text.ToString().Replace("&",""),Id=GetDlgCtrlID(h),Enabled=IsWindowEnabled(h)});
+            return true;
+        },IntPtr.Zero);
+        return items.ToArray();
+    }
+    public static bool InvokeRun(IntPtr dialog,IntPtr button,uint pid){
+        uint owner;GetWindowThreadProcessId(dialog,out owner);
+        if(owner!=pid || !IsWindowVisible(dialog))return false;
+        GetWindowThreadProcessId(button,out owner);
+        if(owner!=pid || !IsChild(dialog,button) || !IsWindowVisible(button) || !IsWindowEnabled(button))return false;
+        var list=List(dialog,pid);
+        int runCount=0,cancelCount=0;
+        bool exact=false;
+        foreach(var b in list){
+            if(b.Name=="Run"){runCount++;if(b.Handle==button && b.Enabled)exact=true;}
+            if(b.Name=="Cancel" && b.Enabled)cancelCount++;
+        }
+        if(!exact || runCount!=1 || cancelCount!=1)return false;
+        SetForegroundWindow(dialog);
+        if(GetForegroundWindow()!=dialog)return false;
+        UIntPtr result;
+        return ButtonClick(button,0x00F5,UIntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;
+    }
+}
+'@
+$native=@([VerifiedShellButtons]::List([IntPtr]$WindowHandle,[uint32]$WorkerPid))
+foreach($b in $native){Write-Host "NATIVE_DIALOG_BUTTON name=$($b.Name) id=$($b.Id) enabled=$($b.Enabled)"}
+$run=@($native|Where-Object {$_.Name -ceq 'Run'})
+$cancel=@($native|Where-Object {$_.Name -ceq 'Cancel'})
+if($run.Count -ne 1 -or $cancel.Count -ne 1 -or !$run[0].Enabled -or !$cancel[0].Enabled){throw 'Native Run/Cancel controls not uniquely enabled; stop'}
 if($dlg.Current.ProcessId -ne $WorkerPid -or $dlg.Current.Name -ne 'Open File - Security Warning' -or (Get-FileHash -LiteralPath $ExpectedExe).Hash -ne $ExpectedSha){throw 'Dialog/file changed'}
-Write-Host 'ORDINARY_UNSIGNED_CONFIRMATION verified exact target and ordinary Run/Cancel; checkbox left unchanged'
-$run[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Write-Host 'ORDINARY_UNSIGNED_CONFIRMATION verified exact target and ordinary native Run/Cancel; checkbox left unchanged'
+if(![VerifiedShellButtons]::InvokeRun([IntPtr]$WindowHandle,$run[0].Handle,[uint32]$WorkerPid)){throw 'Ordinary control activation unavailable or uncertain; no retry'}
 Write-Host 'ORDINARY_UNSIGNED_CONFIRMATION RUN_INVOKED_ONCE'
