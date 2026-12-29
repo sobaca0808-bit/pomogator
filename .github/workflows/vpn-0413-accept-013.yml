@@ -80,7 +80,7 @@ jobs:
       - name: Ordinary Explorer extraction of the identical Chrome artifact
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-ResumeLaunch0413-013.ps1 -Mode Extract
-      - name: Verify ordinary shell launch, visible app version, export, exit; actual block stops
+      - name: Verify ordinary shell launch including proven full path from displayed fields, version, export and exit
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-ResumeLaunch0413-013.ps1 -Mode Launch
       - name: Record unchanged protection and all new detections
