@@ -27,7 +27,39 @@ internal static class StaleTunRecovery
     // The production caller holds the application's exclusive instance lock.
     // The archive remains DPAPI encrypted, in the same directory; no overwrite.
     // Test callers use a disposable file, never the owner's profiles.
-    internal static async Task<StaleTunReview> Review(string path, bool archiveClean, TunRecovery? expected = null)
+    // Called only after the parent has joined the helper. A previous PnP failure
+    // is not proof of present residue; a fresh exact identity/route/baseline check is.
+    // Never override a missing identity, mismatched record or unconfirmed core exit.
+    internal static async Task<StaleTunReview> ReviewCompletedSession(string path, TunRecovery expected)
+    {
+        if (!MayRecheckCompletedSession(expected))
+            return new(StaleTunState.Unknown, Code:"stop-ownership-or-core-unconfirmed");
+        var review=await Review(path,true,expected,requireBaseline:true);
+        if(review.State!=StaleTunState.Unknown || review.Code!="identity-or-route-unconfirmed")return review;
+        await Task.Delay(750); // one bounded retry for asynchronous Windows PnP convergence
+        return await Review(path,true,expected,requireBaseline:true);
+    }
+
+    private static bool MayRecheckCompletedSession(TunRecovery record) =>
+        (!record.DeviceLaunchAttempted || record.CoreExitConfirmed==true &&
+         TunWindows.SessionInstance(record,record.PnpInstanceId) && TunWindows.ExpectedGuid(record)!=Guid.Empty) &&
+        record.CleanupFailure is (null or "device-still-present" or "device-remove-failed" or
+            "pnp-state-unconfirmed" or "session-pnp-state-changed" or "session-pnp-ownership-mismatch" or
+            "pnp-cleanup-unconfirmed");
+
+    private static bool SameCompletedPlan(TunRecovery expected,TunRecovery actual) =>
+        expected.Id==actual.Id && expected.UseTap==actual.UseTap && expected.TapGuid==actual.TapGuid &&
+        expected.Peer==actual.Peer && expected.InstalledDns==actual.InstalledDns &&
+        expected.DeviceLaunchAttempted==actual.DeviceLaunchAttempted &&
+        expected.CleanupFailure==actual.CleanupFailure && expected.CoreExitConfirmed==actual.CoreExitConfirmed &&
+        string.Equals(expected.PnpInstanceId,actual.PnpInstanceId,StringComparison.OrdinalIgnoreCase) &&
+        expected.Before.SourceIpv4==actual.Before.SourceIpv4 &&
+        TunWindows.MatchesBaseline(expected.Before,actual.Before) &&
+        TunWindows.MatchesBaseline(actual.Before,expected.Before) &&
+        (expected.InstalledRoutes??[]).SequenceEqual(actual.InstalledRoutes??[]);
+
+    internal static async Task<StaleTunReview> Review(string path, bool archiveClean, TunRecovery? expected = null,
+        bool requireBaseline = false)
     {
         try
         {
@@ -51,7 +83,13 @@ internal static class StaleTunRecovery
                 expected.TapGuid!=record.TapGuid || expected.Peer!=record.Peer ||
                 !string.Equals(expected.PnpInstanceId,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase)))
                 return new(StaleTunState.Unknown,Code:"record-session-changed");
+            if(requireBaseline && (expected==null || !MayRecheckCompletedSession(record) ||
+                !SameCompletedPlan(expected,record)))
+                return new(StaleTunState.Unknown,Code:"completed-record-mismatch");
             var state=await TunWindows.InspectStale(record);
+            if(requireBaseline && state==StaleTunState.AlreadyClean &&
+                !TunWindows.MatchesBaseline(record.Before,TunWindows.Capture(System.Net.IPAddress.Parse(record.Peer))))
+                return new(StaleTunState.Unknown,Code:"original-network-unconfirmed");
             if(!NoOtherPomogator() || !File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
                 return new(StaleTunState.Unknown,Code:"record-or-helper-changed");
             if(state!=StaleTunState.AlreadyClean)
@@ -64,3 +102,4 @@ internal static class StaleTunRecovery
         catch(Exception){return new(StaleTunState.Unknown,Code:"record-read-or-archive-unconfirmed");}
     }
 }
+

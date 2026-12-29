@@ -1,0 +1,154 @@
+name: 0.4.14 focused recovery and development candidate
+on:
+  push:
+    branches: [test/0414-recovery-field]
+    paths:
+      - '.github/workflows/vpn-0414-recovery-field.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovery:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Record unchanged protection and proof prerequisites
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item evidence -ItemType Directory -Force | Out-Null
+          $s=Get-MpComputerStatus | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled
+          $s | ConvertTo-Json | Tee-Object evidence/protection-before.json
+          $run=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/52464691979' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          if($run.head_sha -ne '3cfe2334337c7a0e0ed177e7f20d3c5be29274c7' -or $run.conclusion -ne 'success'){throw '013 evidence mismatch'}
+      - name: Build production code, no fixture hooks; build isolated recovery harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=false -o candidate-build
+          foreach($file in @('PomogatorVpn.exe','PomogatorVpn.dll')){
+            $v=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "candidate-build/$file"))
+            if($v.ProductVersion -notmatch '^0\.4\.14(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.14(?:[.+-]|$)'){throw "Incorrect version $file"}
+            Write-Host "BUILD_VERSION $file product=$($v.ProductVersion) file=$($v.FileVersion)"
+          }
+          dotnet build windows/vpn/stand/recovery014/Recovery014.csproj -c Release -p:TunAbUiFixture=false -o recovery-build
+      - name: Retrieve only official signed driver from exact previously verified ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18122045110/zip' -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'} -OutFile exact-013.zip
+          if((Get-FileHash exact-013.zip).Hash -ne '488D42E4F8AE9B9809EE42BC20ED2EFE3A1B8A094CD24B6644FC93987686542E'){throw 'Exact source package mismatch'}
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item recovery-build/drivers -ItemType Directory -Force | Out-Null
+          $file=Join-Path (Resolve-Path recovery-build/drivers) 'OpenVPN-2.7.10-I001-amd64.msi'
+          $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path exact-013.zip))
+          try{
+            $entry=$zip.GetEntry('drivers/OpenVPN-2.7.10-I001-amd64.msi')
+            if(!$entry){throw 'Driver entry absent'}
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$file,$false)
+          }finally{$zip.Dispose()}
+          $sig=Get-AuthenticodeSignature -LiteralPath $file
+          if((Get-FileHash $file).Hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=OpenVPN Inc\.,'){throw 'Official driver failed signature or identity gate'}
+          Write-Host "DRIVER_SIGNATURE $($sig.Status) $($sig.SignerCertificate.Subject)"
+      - name: Recovery-only tests on actual Windows and two exact local TAP devices
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          & ./recovery-build/UiTests.exe 2>&1 | Tee-Object evidence/recovery.txt
+          if($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -LiteralPath evidence/recovery.txt -Pattern '^RECOVERY_STAND_PASS$')){throw 'Recovery tests failed'}
+      - name: Local development build GUI startup and repeat, not downloaded ZIP acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path candidate-build/PomogatorVpn.exe).Path
+          $data=Join-Path $env:LOCALAPPDATA 'PomogatorVpn'
+          $record=Join-Path $data 'tun-recovery.dpapi'
+          if(!(Test-Path $record)){throw 'Missing prepared stale record'}
+          $hash=(Get-FileHash $record).Hash
+          $exportFailures=0
+          for($attempt=1;$attempt -le 2;$attempt++){
+            $p=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+            $deadline=(Get-Date).AddSeconds(35)
+            do{
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+              if($p.HasExited){throw "Local app exited $($p.ExitCode)"}
+              if($p.MainWindowTitle -match '^ПОМОГАТОР VPN 0\.4\.14' -and !(Test-Path $record)){break}
+            }while((Get-Date) -lt $deadline)
+            if(Test-Path $record){throw 'Stale record not archived during normal startup'}
+            if($p.MainWindowTitle -notmatch '^ПОМОГАТОР VPN 0\.4\.14'){throw 'Main window not observed'}
+            $report=Join-Path (Resolve-Path evidence) "version-export-$attempt.txt"
+            $journal=Join-Path (Resolve-Path evidence) "version-journal-$attempt.txt"
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery014/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal -StartupOnly
+            if($LASTEXITCODE -ne 0){throw "Local startup verification failed at attempt $attempt"}
+            if(!(Test-Path $journal)){throw 'UI journal was not captured'}
+            $found=Select-String -LiteralPath $journal -SimpleMatch 'TUN_RECOVERY ARCHIVED_ALREADY_CLEAN' -Quiet
+            if($found -ne ($attempt -eq 1)){throw "Unexpected recovery journal on startup $attempt"}
+            $archives=@(Get-ChildItem -LiteralPath $data -File -Filter 'tun-recovery.dpapi.restored-*')
+            if($archives.Count -ne 1 -or (Get-FileHash $archives[0].FullName).Hash -ne $hash){throw 'Archived exact encrypted bytes missing or duplicated'}
+            Write-Host "LOCAL_UI_START_$attempt PASS version=0.4.14 stale_record_absent=True archived_exact=True"
+            if($attempt -eq 1){
+              if(!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0){throw 'Normal close not confirmed'}
+              Write-Host "LOCAL_UI_CLOSE_1 PASS"
+            }else{
+              & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery014/Verify-RecoveryUi.ps1 -TargetPid $p.Id -ExpectedExe $exe -ReportPath $report -JournalPath $journal
+              if($LASTEXITCODE -ne 0){$exportFailures++;Write-Host "LOCAL_EXPORT_2 UNKNOWN"}
+              if($exportFailures -eq 0 -and (!$p.CloseMainWindow() -or !$p.WaitForExit(20000) -or $p.ExitCode -ne 0)){throw 'Normal close not confirmed on second startup'}
+            }
+          }
+          if($exportFailures -ne 0){throw 'Report export acceptance incomplete; see per-attempt evidence'}
+      - name: Ensure network configuration and kernel source unchanged
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code 3cfe2334337c7a0e0ed177e7f20d3c5be29274c7 HEAD -- windows/vpn/core/TunConfig.cs windows/vpn/core/Xray.cs windows/vpn/native windows/vpn/scripts
+          if($LASTEXITCODE -ne 0){throw 'Network configuration or native source changed'}
+      - name: Build candidate from exact field-tested ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          python windows/vpn/stand/Build-0414.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: runtime-stage/PomogatorVpn-0.4.14-win-x64.zip
+          archive: false
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experiment-014-package-evidence
+          path: |
+            delivery-report/
+            runtime-stage/SHA256.txt
+          retention-days: 30
+      - name: Verify protection unchanged, no final delivery claim
+        if: always()
+        shell: pwsh
+        run: |
+          $s=Get-MpComputerStatus | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled
+          $s | ConvertTo-Json | Tee-Object evidence/protection-after.json
+          if(Test-Path evidence/protection-before.json){
+            $before=Get-Content evidence/protection-before.json -Raw | ConvertFrom-Json
+            foreach($prop in $before.PSObject.Properties.Name){if($before.$prop -ne $s.$prop){throw "Protection state changed: $prop"}}
+          }
+          Write-Host 'No change to protection settings; development tests only, not a signed downloaded ZIP acceptance.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: experiment-014-recovery-evidence
+          path: evidence/
+          retention-days: 30
+

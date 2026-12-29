@@ -22,7 +22,7 @@ internal sealed record TunBaseline(int Uplink, string UplinkId, string[] Address
 }
 internal sealed record TunRecovery(Guid Id, string Peer, TunBaseline Before, string[]? InstalledRoutes = null,
     string InstalledDns = TunConfig.Resolver, string? PnpInstanceId = null, bool DeviceLaunchAttempted = false,
-    string? CleanupFailure = null, bool UseTap = false, Guid? TapGuid = null);
+    string? CleanupFailure = null, bool UseTap = false, Guid? TapGuid = null, bool? CoreExitConfirmed = null);
 
 internal static class TunWindows
 {
@@ -613,3 +613,4 @@ internal static class TunWindows
     [DllImport("iphlpapi.dll")]
     private static extern uint GetBestInterface(uint address, out int index);
 }
+

@@ -1,6 +1,6 @@
 namespace Pomogator.Vpn;
 
-public enum Phase { Disconnected, Connecting, Connected, Error, Disconnecting, Unstable }
+public enum Phase { Disconnected, Connecting, Connected, Error, Disconnecting, Unstable, RecoveryPending }
 public enum Check { Xray, Proxy, Https }
 public enum CheckResult { Pending, Passed, Failed }
 
@@ -56,12 +56,17 @@ public sealed class ConnectionState
         if (Phase is Phase.Connecting or Phase.Connected or Phase.Unstable or Phase.Error) Change(Phase.Disconnecting);
     }
 
-    public void End(bool failed)
+    public void End(bool failed, bool recoveryPending = false)
     {
         ConnectedAt = null;
         SystemProxy = false;
-        if (!failed) Array.Clear(checks);
-        Change(failed ? Phase.Error : Phase.Disconnected);
+        if (!failed && !recoveryPending) Array.Clear(checks);
+        Change(failed ? Phase.Error : recoveryPending ? Phase.RecoveryPending : Phase.Disconnected);
+    }
+
+    public void ConfirmRecovery()
+    {
+        if(Phase==Phase.RecoveryPending)End(false);
     }
 
     private void Change(Phase phase)
@@ -70,3 +75,4 @@ public sealed class ConnectionState
         Changed?.Invoke();
     }
 }
+

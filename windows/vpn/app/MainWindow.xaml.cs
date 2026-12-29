@@ -197,6 +197,11 @@ public partial class MainWindow : Window
             await StopFromUi();
         }
         if (closeRequested || busy || Connection.Active) return;
+        if(Connection.Phase==Phase.RecoveryPending && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))
+        {
+            ReportProblem("Запись восстановления отсутствует. Проверьте исходную сеть вручную и перезапустите приложение.");
+            return;
+        }
         if (repaired && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))
         {
             ReportProblem("Автовосстановление уже выполнялось. Сохраните отчёт или выберите другой режим вручную.");
@@ -208,7 +213,10 @@ public partial class MainWindow : Window
                 "Проверить и восстановить только подтверждённые настройки собственного предыдущего сеанса? Подключение VPN не будет запускаться.",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (RestoreProxy(true))
+            {
                 Detail.Text = "Проверка восстановления прокси завершена. Для VPN нажмите «Подключиться» отдельно.";
+                if(!proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))Connection.ConfirmRecovery();
+            }
             Render();
             return;
         }
@@ -230,7 +238,12 @@ public partial class MainWindow : Window
                 AddLog("TUN_RECOVERY ARCHIVED_AFTER_EXACT_REMOVE · Восстановление собственного устройства подтверждено.");
             }
             catch(Exception error){ReportProblem(Explain(error));}
-            finally {busy=false;Render();if(closeRequested)Close();}
+            finally
+            {
+                busy=false;
+                if(!proxy.HasRecovery && !File.Exists(LocalData.TunRecovery))Connection.ConfirmRecovery();
+                Render();if(closeRequested)Close();
+            }
             return; // A recovery action never refreshes proxy settings or starts a VPN.
         }
         try
@@ -279,12 +292,13 @@ public partial class MainWindow : Window
         var selected = Servers.SelectedItem as Profile;
         ActionLabel.Text = phase switch {
             Phase.Connecting => "Отменить", Phase.Connected or Phase.Unstable => "Отключиться",
-            Phase.Disconnecting => "Отключение…", Phase.Error => "Повторить попытку", _ => "Подключиться"
+            Phase.Disconnecting => "Отключение…", Phase.Error => "Повторить попытку",
+            Phase.RecoveryPending => "Требуется проверка восстановления", _ => "Подключиться"
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
-        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null && !proxy.HasRecovery;
+        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery) && phase!=Phase.RecoveryPending;
         RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
-        Servers.IsEnabled = Modes.IsEnabled = UseWintun.IsEnabled = editable;
+        Servers.IsEnabled = Modes.IsEnabled = UseWintun.IsEnabled = DiagnosticWindow.IsEnabled = editable;
         SystemMode.IsEnabled = !proxy.HasRecovery;
         TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
@@ -630,8 +644,8 @@ public partial class MainWindow : Window
                 // even if the old aggregate HTTPS checks passed.
                 if (!lab)
                 {
-                    tunStage = "однократный HTTPS example.com через Wintun";
-                    Detail.Text = "Один дополнительный HTTPS example.com через Wintun…";
+                    tunStage = "однократный HTTPS example.com через TUN";
+                    Detail.Text = "Один дополнительный HTTPS example.com через TUN…";
                     example = await TunExampleProbe.Run(tun, source.Token, AddLog);
                     AddLog(example.Line("Дополнительная проба"));
                     if (!example.Success)
@@ -700,7 +714,15 @@ public partial class MainWindow : Window
                 AddLog("Windows подтвердила адрес системного прокси. HTTPS проверен через выбранный прокси. Настройки Chrome проверяются отдельно.");
             }
             health = new CancellationTokenSource();
-            exampleWindow = example is { Success: true };
+            // Diagnostic mode retains the proven 60-second field-test behavior.
+            // Longer use is explicit and requires all old DNS/HTTPS checks as well
+            // as the independent packet-confirmed example.com probe.
+            exampleWindow = example is { Success: true } &&
+                (DiagnosticWindow.IsChecked!=false || tunChecks?.Success!=true);
+            if(example is { Success:true } && !exampleWindow)
+                AddLog("TUN_CONTINUOUS · исходные проверки и example.com подтверждены; штатный контроль сети активен.");
+            else if(example is { Success:true } && DiagnosticWindow.IsChecked==false)
+                AddLog("TUN_CONTINUOUS_DENIED · исходные проверки не все пройдены; только диагностическое окно.");
             exampleDeadline = Environment.TickCount64 + TunExampleProbe.WindowSeconds * 1000L;
             ScheduleHealth(exampleWindow ? null : healthPolicy.Observe(true));
             Connection.Confirm(lastCheck.Value, systemMode);
@@ -916,7 +938,7 @@ public partial class MainWindow : Window
         if (!restored) detail += " Восстановление системного прокси ожидает повторной проверки.";
         if (!routeRestored) detail += " Восстановление TUN ожидает повторной проверки.";
         ipStatus = "Внешний IP: сеанс завершён.";
-        Connection.End(failed || !restored || !routeRestored);
+        Connection.End(failed, recoveryPending: !restored || !routeRestored);
         Detail.Text = detail;
         AddLog(detail);
         #if TUN_AB_UI
@@ -946,25 +968,37 @@ public partial class MainWindow : Window
 #if TUN_AB_UI
             if (TunAbFixture.Active) abRecord=record;
 #endif
-            if (record.CleanupFailure != null || !TunWindows.Clean(record))
+            // The helper has exited. Do not equate its earlier PnP result with
+            // the final Windows state, and never delete the record before proving rollback.
+            if (File.Exists(LocalData.TunRecovery))
             {
-                tunStatus = "TUN: полное удаление устройства не подтверждено. Запись восстановления сохранена.";
-                AddLog(tunStatus);
-                return false;
+                // Stop already joins the helper synchronously. Run the existing
+                // asynchronous read-only inspector off the dispatcher to avoid deadlock.
+                var review=Task.Run(()=>StaleTunRecovery.ReviewCompletedSession(LocalData.TunRecovery,record))
+                    .GetAwaiter().GetResult();
+                if(review.State!=StaleTunState.AlreadyClean || review.ArchivePath==null)
+                {
+                    tunStatus = "TUN: восстановление не подтверждено. Запись сохранена.";
+                    AddLog(tunStatus+" TUN_STOP_VERIFY "+review.Code);
+                    return false;
+                }
+                AddLog("TUN_STOP_VERIFY ARCHIVED_ALREADY_CLEAN · Точное устройство, маршруты и исходный DNS проверены; запись сохранена в защищённом архиве.");
             }
-            File.Delete(LocalData.TunRecovery);
-            bool matches=false;
-            try
+            else
             {
-                var current = TunWindows.Capture(IPAddress.Parse(record.Peer));
-                matches = TunWindows.MatchesBaseline(record.Before, current);
-                tunStatus = matches
-                    ? "TUN: интерфейс и собственные маршруты удалены. Исходные маршруты и DNS подтверждены."
-                    : "TUN: интерфейс удалён. Состояние рабочей сети отличается от исходного.";
+                // SavedRecovery rejects a disappeared armed record. This is the
+                // early-failure, never-armed path only.
+                if (!TunWindows.Clean(record) ||
+                    !TunWindows.MatchesBaseline(record.Before,TunWindows.Capture(IPAddress.Parse(record.Peer))))
+                {
+                    tunStatus="TUN: исходная сеть не подтверждена после остановки.";
+                    AddLog(tunStatus);
+                    return false;
+                }
             }
-            catch { tunStatus = "TUN: интерфейс удалён. Проверить состояние текущего подключения не удалось."; }
+            tunStatus="TUN: интерфейс и собственные маршруты удалены. Исходные маршруты и DNS подтверждены.";
             AddLog(tunStatus);
-            return matches;
+            return true;
         }
         catch (Exception error)
         {
@@ -1451,3 +1485,4 @@ public partial class MainWindow : Window
         : "Windows или ядро отклонили операцию. Код " + Code(error) + ".";
     private static string Code(Exception error) => "0x" + error.HResult.ToString("X8");
 }
+

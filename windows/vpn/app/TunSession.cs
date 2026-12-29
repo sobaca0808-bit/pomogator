@@ -40,7 +40,9 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     private bool recoveryArmed;
 
     private static bool SamePlan(TunRecovery expected, TunRecovery saved) => expected.Id == saved.Id &&
-        expected.UseTap == saved.UseTap && (expected.TapGuid==null || expected.TapGuid==saved.TapGuid) && expected.Peer == saved.Peer && expected.InstalledDns == saved.InstalledDns &&
+        expected.UseTap == saved.UseTap && (expected.TapGuid==null || expected.TapGuid==saved.TapGuid) &&
+        (expected.PnpInstanceId==null || string.Equals(expected.PnpInstanceId,saved.PnpInstanceId,StringComparison.OrdinalIgnoreCase)) &&
+        expected.Peer == saved.Peer && expected.InstalledDns == saved.InstalledDns &&
         TunWindows.MatchesBaseline(expected.Before, saved.Before) && TunWindows.MatchesBaseline(saved.Before, expected.Before) &&
         (expected.InstalledRoutes ?? []).SequenceEqual(saved.InstalledRoutes ?? []);
 
@@ -573,7 +575,7 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
                 var saved=LocalData.Read<TunRecovery>(LocalData.TunRecovery);
                 if (saved!=null && SamePlan(record,saved) &&
                     saved.DeviceLaunchAttempted && string.Equals(saved.PnpInstanceId,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase))
-                    LocalData.Save(LocalData.TunRecovery,saved with { CleanupFailure = clean ? null : reason??"pnp-cleanup-unconfirmed" });
+                    LocalData.Save(LocalData.TunRecovery,saved with { CleanupFailure = clean ? null : reason??"pnp-cleanup-unconfirmed", CoreExitConfirmed = engineStopped });
             }
         }
 
@@ -632,3 +634,4 @@ internal sealed class TunSession(TunRecovery record) : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out int id);
 }
+

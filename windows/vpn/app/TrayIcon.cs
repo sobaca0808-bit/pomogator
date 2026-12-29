@@ -72,7 +72,9 @@ internal sealed record StatusPresentation(string Label, string Glyph, string Col
         Phase.Connected => new("Подключён и проверен", "✓", "#78E5AC"),
         Phase.Unstable => new("Связь нестабильна", "!", "#F9CB72"),
         Phase.Error => new("Ошибка подключения", "!", "#F58E9D"),
+        Phase.RecoveryPending => new("Отключён · проверить восстановление", "!", "#F9CB72"),
         Phase.Disconnecting => new("Отключается", "↘", "#76C9FF"),
         _ => new("Отключён", "–", "#A6B4C8")
     };
 }
+

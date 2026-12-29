@@ -80,7 +80,7 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
         "сбой открытия исходящего сокета", "TLS или REALITY внешнего соединения",
         "сбой DNS-over-HTTPS", "сбой чтения или передачи VLESS", "исходящий сбой без уточнённой стадии",
         "TUN перехватил трафик к VPN-серверу, повторная отправка заблокирована",
-        "открыт защищённый транспорт VLESS"
+        "открыт защищённый транспорт VLESS", "сбой DNS-запроса (транспорт не подтверждён)"
     ];
     private readonly int[] counters = new int[Labels.Length];
     private readonly TunSocketDiagnostic? sockets = peer == null ? null : new(peer, port, rawTransport);
@@ -167,8 +167,10 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
         if (Has("app/proxyman/outbound: failed to process outbound traffic") &&
             (Has("REALITY:") || Has("x509:") || Has("tls:")))
             Interlocked.Increment(ref counters[3]);
-        if (Has("failed to retrieve response for") || Has("failed to handle DOH response") || Has("failed to lookup IP"))
+        if (Has("failed to handle DOH response"))
             Interlocked.Increment(ref counters[4]);
+        else if (Has("failed to retrieve response for") || Has("failed to lookup IP"))
+            Interlocked.Increment(ref counters[9]);
         if (Has("failed to decode response header") || Has("failed to transfer request payload") ||
             Has("failed to transfer response payload"))
             Interlocked.Increment(ref counters[5]);
@@ -195,3 +197,4 @@ internal sealed class TunEngineDiagnostic(IPAddress? peer = null, int port = 0, 
         }
     }
 }
+
