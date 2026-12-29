@@ -88,7 +88,7 @@ public static class VerifiedShellButtons {
             GetClassName(h,cls,cls.Capacity);
             if(owner!=expectedPid || !IsWindowVisible(h) || cls.ToString()!="Button") return true;
             var text=new StringBuilder(512);UIntPtr result;
-            if(ReadText(h,0x000D,(UIntPtr)text.Capacity,text,2,1000,out result)==IntPtr.Zero)
+            if(ReadText(h,0x000D,(UIntPtr)(uint)text.Capacity,text,2,1000,out result)==IntPtr.Zero)
                 return true;
             items.Add(new Item{Handle=h,Name=text.ToString().Replace("&",""),Id=GetDlgCtrlID(h),Enabled=IsWindowEnabled(h)});
             return true;
