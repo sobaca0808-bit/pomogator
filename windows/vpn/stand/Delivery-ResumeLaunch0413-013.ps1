@@ -99,6 +99,7 @@ public static class StandWindows {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder t, int c);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder t, int c);
+    [DllImport("kernel32.dll",SetLastError=true)] public static extern bool GetExitCodeProcess(IntPtr hProcess,out uint code);
     public static string[] List() {
         var list=new List<string>();
         EnumWindows((h,p)=>{if(IsWindowVisible(h)){
@@ -165,9 +166,19 @@ public static class StandWindows {
     $reportPath=Join-Path $out 'version-export.txt'
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File (Join-Path $root 'windows/vpn/stand/recovery012/Verify-RecoveryUi.ps1') -TargetPid $app.Id -ExpectedExe $exe -ReportPath $reportPath -JournalPath (Join-Path $out 'version-journal.txt')
     if($LASTEXITCODE -ne 0){throw 'Version UI/journal/export check failed'}
-    if(!$app.CloseMainWindow()){throw 'Normal close not accepted'}
-    if(!$app.WaitForExit(20000)){throw 'Normal close not confirmed'}
-    if($app.ExitCode -ne 0){throw "Unexpected ordinary app exit $($app.ExitCode)"}
+    # Retain a live process handle before closing. A Get-Process object
+    # may expose a null ExitCode after exit; do not treat null as zero.
+    $tracked=[System.Diagnostics.Process]::GetProcessById($app.Id)
+    try{
+        $ownedHandle=$tracked.Handle
+        if($ownedHandle -eq [IntPtr]::Zero -or $tracked.MainModule.FileName -ne $exe){throw 'Exact exit-tracking handle unavailable'}
+        if(!$tracked.CloseMainWindow()){throw 'Normal close not accepted'}
+        if(!$tracked.WaitForExit(20000)){throw 'Normal close not confirmed'}
+        [uint32]$code=0
+        if(![StandWindows]::GetExitCodeProcess($ownedHandle,[ref]$code)){throw 'Native exit code unavailable; no assumption'}
+        Write-Host "APP_EXIT_CODE $code"
+        if($code -ne 0){throw "Unexpected ordinary app exit $code"}
+    }finally{$tracked.Dispose()}
     Write-Host 'APP_CLOSED PASS'
     Gate
     Write-Host "EXACT_ZIP_ORDINARY_LAUNCH PASS plain_confirmation=$approved"
