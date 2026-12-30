@@ -1,0 +1,21 @@
+name: ND-001 PowerShell static syntax and AST checks
+on:
+  push:
+    branches: [diagnostic/network-doctor-nd001-isolation-lab]
+    paths:
+      - 'windows/network-doctor/nd001-static/**'
+      - '.github/workflows/network-doctor-nd001-static.yml'
+permissions:
+  contents: read
+jobs:
+  syntax-ast:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Parse audited source as data (never execute it)
+        shell: powershell
+        run: .\windows\network-doctor\nd001-static\AuditAst.ps1 -Source .\windows\network-doctor\Audit.ps1
