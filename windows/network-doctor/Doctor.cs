@@ -191,50 +191,19 @@ internal static class Doctor
                 string output;
                 lock(b) output=b.ToString();
                 if(truncated) return Unknown("output limit; partial stream discarded");
-                // Accept only structured collector lines. Do not retain console banners, unexpected PowerShell output or raw errors.
-                var rows=new List<string>(); bool end=false, partial=false;
-                foreach(string line in output.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if(line.StartsWith("D|")) rows.Add(line.Substring(2));
-                    else if(line=="STATUS=OK") end=true;
-                    else if(line.StartsWith("STATUS=UNKNOWN")) { partial=true; rows.Add(line); }
-                }
                 string errorText; lock(errors) errorText=errors.ToString();
-                bool progressOnly = !errorTruncated && IsProgressOnly(errorText);
-                bool stderr = errorTruncated || (!String.IsNullOrWhiteSpace(errorText) && !progressOnly);
-                if(progressOnly) rows.Add("PowerShell initialization progress only (no error records).");
-                bool valid = p.ExitCode==0 && end && !partial && !stderr;
-                if(!valid) rows.Add("STATUS=UNKNOWN причина: " + (stderr?"system command stderr (raw omitted; CLIXML=" + errorText.TrimStart().StartsWith("#< CLIXML") + "; chars=" + errorText.Length + "; headerAt=" + errorText.IndexOf("#< CLIXML",StringComparison.Ordinal) + "; progress=" + errorText.Contains("progress") + "; completion=" + end + "; rows=" + rows.Count + ")":!end?"completion marker missing":"partial or failed") + " exit=" + p.ExitCode);
+                var parsed=CollectorProtocol.Parse(output,errorText,p.ExitCode,errorTruncated);
+                var rows=new List<string>(parsed.Rows);
+                if(parsed.ProgressOnly)rows.Add("PowerShell initialization progress only (no error records).");
+                // Emit fixed reason codes, never raw error text or child UNKNOWN reasons.
+                if(!parsed.Complete)rows.Add("STATUS=UNKNOWN причина: "+parsed.Reason+" exit="+p.ExitCode);
                 else rows.Add("STATUS=OK");
-                return new Result{Ok=valid,Text=String.Join(Environment.NewLine,rows.ToArray())};
+                return new Result{Ok=parsed.Complete,Text=String.Join(Environment.NewLine,rows.ToArray())};
             }
         }
         catch(Exception e) { return Unknown(Code(e)); }
     }
-    // PowerShell emits initialization progress on stderr as CLIXML. Accept only
-    // structurally validated progress records, never warnings/errors or unparsed text.
-    static bool IsProgressOnly(string input)
-    {
-        if(String.IsNullOrWhiteSpace(input)) return false;
-        string s=input.Trim().TrimStart('\uFEFF').TrimStart();
-        if(!s.StartsWith("#< CLIXML",StringComparison.Ordinal))return false;
-        s=s.Substring(9).Trim();
-        try {
-            var doc=new XmlDocument(); doc.XmlResolver=null;
-            using(var sr=new StringReader(s))
-            using(var xr=XmlReader.Create(sr,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null}))
-                doc.Load(xr);
-            if(doc.DocumentElement==null || doc.DocumentElement.LocalName!="Objs")return false;
-            int n=0;
-            foreach(XmlNode child in doc.DocumentElement.ChildNodes) {
-                if(child.NodeType==XmlNodeType.Whitespace || child.NodeType==XmlNodeType.SignificantWhitespace)continue;
-                var e=child as XmlElement;
-                if(e==null || e.GetAttribute("S")!="progress" || (e.LocalName!="Obj" && e.LocalName!="S"))return false;
-                n++;
-            }
-            return n>0;
-        } catch {return false;}
-    }
+    static bool IsProgressOnly(string input) { return CollectorProtocol.IsProgressOnly(input); }
     static Result Unknown(string s) { return new Result{Ok=false,Text="STATUS=UNKNOWN причина: "+s}; }
     static void D(string s) { Console.WriteLine("D|" + s); }
     static int Native(Action action)
@@ -395,12 +364,16 @@ internal static class Doctor
     static int SelfTest()
     {
         try { RequireRasLayout(); } catch { return 1; }
-        if(!IsProgressOnly("#< CLIXML\n<Objs><Obj S=\"progress\" /></Objs>") || IsProgressOnly("#< CLIXML\n<Objs><S S=\"error\">error</S></Objs>") || IsProgressOnly("not XML"))return 1;
+        const string ns="http://schemas.microsoft.com/powershell/2004/04";
+        if(!IsProgressOnly("#< CLIXML\n<Objs xmlns=\""+ns+"\"><Obj S=\"progress\" /></Objs>") || IsProgressOnly("#< CLIXML\n<Objs xmlns=\""+ns+"\"><S S=\"error\">error</S></Objs>") || IsProgressOnly("not XML"))return 1;
+        if(CollectorProtocol.Parse("STATUS=OK\n","",0,false).Complete ||
+            !CollectorProtocol.Parse("D|CONTROL\nSTATUS=OK\n","",0,false).Complete ||
+            CollectorProtocol.Parse("D|CONTROL\nSTATUS=OK\nD|EXTRA\n","",0,false).Complete)return 1;
         if(Marshal.SizeOf(typeof(Proto))!=628 || Safe("vless://secret")!="[redacted]" || Safe("192.0.2.1")!="[redacted]" || Safe("klim6.sys")!="klim6.sys") return 1;
         var r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c exit 7",null,"TEST",3);
         if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
         r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c echo STATUS=OK",null,"TEST",3);
-        if(!r.Ok)return 1;
+        if(r.Ok || !r.Text.Contains("EMPTY"))return 1;
         cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
         if(r.Ok || !r.Text.Contains("cancelled before process start"))return 1;
         r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1);
@@ -412,3 +385,95 @@ internal static class Doctor
         return 0;
     }
 }
+
+// BEGIN ND001 COLLECTOR PROTOCOL (pure data; no Windows commands or IO)
+internal static class CollectorProtocol
+{
+    const int OutCap=600000, ErrCap=65536, RowCap=8192, LineCap=4096;
+    const string PsNs="http://schemas.microsoft.com/powershell/2004/04";
+    internal sealed class Outcome
+    {
+        public readonly bool Complete, ProgressOnly;
+        public readonly string Reason;
+        public readonly string[] Rows;
+        public Outcome(bool complete,string reason,string[] rows,bool progressOnly)
+        {Complete=complete;Reason=reason;Rows=rows;ProgressOnly=progressOnly;}
+    }
+    static Outcome Empty(string reason) { return new Outcome(false,reason,new string[0],false); }
+    static Outcome Partial(string reason,List<string> rows,bool progress)
+    {return new Outcome(false,reason,rows.ToArray(),progress);}
+    static bool CleanLine(string s)
+    {
+        foreach(char c in s)
+        {
+            var cat=Char.GetUnicodeCategory(c);
+            if(Char.IsControl(c) || cat==System.Globalization.UnicodeCategory.Format || Char.IsSurrogate(c))return false;
+        }
+        return true;
+    }
+    internal static Outcome Parse(string stdout,string stderr,int exitCode,bool stderrTruncated)
+    {
+        stdout=stdout??"";stderr=stderr??"";
+        if(stdout.Length>OutCap)return Empty("STDOUT_LIMIT");
+        string[] lines=stdout.Replace("\r\n","\n").Split('\n');
+        int count=lines.Length;if(count>0 && lines[count-1].Length==0)count--;
+        var rows=new List<string>();bool end=false,unknown=false;
+        for(int i=0;i<count;i++)
+        {
+            string line=lines[i];
+            // Unexpected, ambiguous, or out-of-bounds framing invalidates all rows.
+            if(end || line.Length==0 || line.Length>LineCap || !CleanLine(line))return Empty("FRAMING");
+            if(line.StartsWith("D|",StringComparison.Ordinal))
+            {
+                if(line.Length<=2 || rows.Count>=RowCap)return Empty("FRAMING");
+                rows.Add(line.Substring(2));
+            }
+            else if(line=="STATUS=OK")
+            {
+                if(unknown)return Empty("FRAMING");
+                end=true;
+            }
+            else if(line=="STATUS=UNKNOWN" || line.StartsWith("STATUS=UNKNOWN ",StringComparison.Ordinal))unknown=true;
+            else return Empty("FRAMING");
+        }
+        bool progress=!stderrTruncated && IsProgressOnly(stderr);
+        if(stderrTruncated || stderr.Length>ErrCap || (!String.IsNullOrWhiteSpace(stderr) && !progress))return Partial("STDERR",rows,false);
+        if(exitCode!=0)return Partial("EXIT_NONZERO",rows,progress);
+        if(unknown)return Partial("REPORTED_UNKNOWN",rows,progress);
+        if(!end)return Partial("MISSING_COMPLETION",rows,progress);
+        if(rows.Count==0)return Partial("EMPTY",rows,progress);
+        // COLLECTED is a transport/coverage status only: not a finding of a healthy network.
+        return new Outcome(true,"COLLECTED",rows.ToArray(),progress);
+    }
+    internal static bool IsProgressOnly(string input)
+    {
+        if(String.IsNullOrWhiteSpace(input) || input.Length>ErrCap)return false;
+        string s=input.Trim().TrimStart('\uFEFF').TrimStart();
+        if(!s.StartsWith("#< CLIXML",StringComparison.Ordinal))return false;
+        s=s.Substring(9).Trim();
+        try
+        {
+            var doc=new XmlDocument();doc.XmlResolver=null;
+            using(var sr=new StringReader(s))
+            using(var xr=XmlReader.Create(sr,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=ErrCap}))doc.Load(xr);
+            if(doc.DocumentElement==null || doc.DocumentElement.LocalName!="Objs" || doc.DocumentElement.NamespaceURI!=PsNs)return false;
+            int n=0;
+            foreach(XmlNode child in doc.DocumentElement.ChildNodes)
+            {
+                if(child.NodeType==XmlNodeType.Whitespace || child.NodeType==XmlNodeType.SignificantWhitespace)continue;
+                var e=child as XmlElement;
+                if(e==null || e.NamespaceURI!=PsNs || (e.LocalName!="Obj" && e.LocalName!="S") || e.GetAttribute("S")!="progress")return false;
+                foreach(XmlNode descendant in e.GetElementsByTagName("*"))
+                {
+                    var de=descendant as XmlElement;
+                    if(de!=null && de.HasAttribute("S") && de.GetAttribute("S")!="progress")return false;
+                    if(de!=null && de.NamespaceURI==PsNs && de.LocalName=="T" && de.InnerText.IndexOf("ErrorRecord",StringComparison.Ordinal)>=0)return false;
+                }
+                n++;
+            }
+            return n>0;
+        }
+        catch {return false;}
+    }
+}
+// END ND001 COLLECTOR PROTOCOL
