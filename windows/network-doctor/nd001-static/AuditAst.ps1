@@ -11,8 +11,8 @@ $commands = @{
   'Get-WinEvent'=@('FilterHashtable','MaxEvents')
 }
 $functions=@('D','Missing','Meta','Addr','Ver','V','Limit','AdapterMap','IfForDesc','NumericReg')
-$methods=@('WriteLine','IsNullOrWhiteSpace','Contains','Split','TryParse','Equals','IsLoopback','FromBase64String','ToString','ComputeHash','GetAddressBytes','Replace','Substring','Dispose','GetValueNames','GetValueKind','GetValue','Close','GetIPProperties','GetIPv4Properties','GetIPv6Properties','GetAllNetworkInterfaces','INetSharingConfigurationForINetConnection','NetConnectionProps','FinalReleaseComObject','AddHours','ToUniversalTime','GetType')
-$types=@('Console','Net.IPAddress','Convert','BitConverter','Guid','Runtime.InteropServices.Marshal','Net.NetworkInformation.NetworkInterface','string','string[]','int','ref','void')
+$methods=@('WriteLine','IsNullOrWhiteSpace','Contains','Split','TryParse','Equals','IsLoopback','FromBase64String','ToString','ComputeHash','GetAddressBytes','Replace','Substring','Dispose','GetValueNames','GetValueKind','GetValue','Close','GetIPProperties','GetIPv4Properties','GetIPv6Properties','GetAllNetworkInterfaces','INetSharingConfigurationForINetConnection','NetConnectionProps','FinalReleaseComObject','AddHours','ToUniversalTime','GetType','GetBytes','Clear')
+$types=@('Console','Net.IPAddress','Convert','BitConverter','Guid','Runtime.InteropServices.Marshal','Net.NetworkInformation.NetworkInterface','string','string[]','int','ref','void','long','byte','byte[]','Array')
 function Inspect([System.Management.Automation.Language.Ast]$ast) {
   $issues = New-Object 'System.Collections.Generic.List[string]'
   $seenCommands = @{}; $seenMethods=@{}; $seenTypes=@{}
@@ -36,7 +36,11 @@ function Inspect([System.Management.Automation.Language.Ast]$ast) {
     elseif($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
       $member=$node.Member
       if($member -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or $methods -notcontains $member.Value) { $issues.Add("$where non-allowlisted or dynamic member invocation") }
-      else {$seenMethods[$member.Value]=1}
+      else {
+        $seenMethods[$member.Value]=1
+        if($member.Value -eq 'Clear' -and $node.Extent.Text -cne '[Array]::Clear($keyBytes,0,$keyBytes.Length)'){$issues.Add("$where non-allowlisted Clear target")}
+        if($member.Value -eq 'GetBytes' -and $node.Extent.Text -cne '[BitConverter]::GetBytes([long]$scope)'){$issues.Add("$where non-allowlisted GetBytes target")}
+      }
     }
     elseif($node -is [System.Management.Automation.Language.TypeExpressionAst] -or $node -is [System.Management.Automation.Language.TypeConstraintAst]) {
       $name=$node.TypeName.FullName
@@ -83,7 +87,11 @@ $fixtures=@(
   @{id='dynamic-member';text='$obj.$method()';allowed=$false},
   @{id='shadow-function';text='function Get-NetRoute { D "x" }';allowed=$false},
   @{id='splat';text='Get-NetAdapter @params';allowed=$false},
-  @{id='shell';text='cmd.exe /c echo test';allowed=$false}
+  @{id='shell';text='cmd.exe /c echo test';allowed=$false},
+  @{id='clear-session-key';text='[Array]::Clear($keyBytes,0,$keyBytes.Length)';allowed=$true},
+  @{id='clear-other-object';text='$obj.Clear()';allowed=$false},
+  @{id='scope-bytes';text='[BitConverter]::GetBytes([long]$scope)';allowed=$true},
+  @{id='other-bytes';text='$obj.GetBytes()';allowed=$false}
 )
 $passed=0
 foreach($f in $fixtures){
