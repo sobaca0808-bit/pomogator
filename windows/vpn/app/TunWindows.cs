@@ -441,7 +441,7 @@ internal static class TunWindows
             return false;
         // An absent exact device/GUID has no live DNS binding. Also check both
         // route stores, not only the current best route or the old PPPoE baseline.
-        var result=await PowerShell("$ErrorActionPreference='Stop'; foreach($store in @('ActiveStore','PersistentStore')) { " +
+        var result=await PowerShellWithTimeout(20,"$ErrorActionPreference='Stop'; foreach($store in @('ActiveStore','PersistentStore')) { " +
             "try { $rows=@(Get-NetRoute -PolicyStore $store -ErrorAction Stop) } catch { if($store -ne 'PersistentStore' -or $_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound_PolicyStore(,|$)'){throw}; $rows=@() }; " +
             "'STORE|'+$store+'|'+$rows.Count; $rows | ForEach-Object { $_.DestinationPrefix+'|'+$_.NextHop+'|'+$_.RouteMetric+'|'+$_.InterfaceIndex } }");
         return result?.Exit==0 && SessionRoutesAbsent(result.Value.Output,record.InstalledRoutes??TunConfig.Routes(peer));
@@ -575,18 +575,21 @@ internal static class TunWindows
         return result?.Exit == 0 ? result.Value.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null;
     }
 
-    private static Task<(int Exit, string Output)?> PowerShell(string command) =>
-        Run(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+    private static Task<(int Exit, string Output)?> PowerShell(string command) => PowerShellWithTimeout(5,command);
+    private static Task<(int Exit, string Output)?> PowerShellWithTimeout(int seconds,string command) =>
+        RunWithTimeout(seconds,Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
             "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
 
-    private static async Task<(int Exit, string Output)?> Run(string executable, params string[] args)
+    private static Task<(int Exit, string Output)?> Run(string executable, params string[] args) =>
+        RunWithTimeout(Path.GetFileName(executable).Equals("tapctl.exe",StringComparison.OrdinalIgnoreCase)?25:5,executable,args);
+    private static async Task<(int Exit, string Output)?> RunWithTimeout(int seconds,string executable, params string[] args)
     {
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start);
         if (process == null) return null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Path.GetFileName(executable).Equals("tapctl.exe",StringComparison.OrdinalIgnoreCase)?25:5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         var read = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var errors = process.StandardError.ReadToEndAsync(timeout.Token);
         try

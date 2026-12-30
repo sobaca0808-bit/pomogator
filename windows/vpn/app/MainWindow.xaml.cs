@@ -100,6 +100,8 @@ public partial class MainWindow : Window
         timer.Start();
         Render();
         if (closeRequested) { Close(); return; }
+        if (RecoveryBlocked)
+            Detail.Text = "Осталась запись восстановления. Нажмите круглую кнопку для безопасной проверки; VPN пока не запускается.";
         if (StartInTray) Hide();
     }
 
@@ -152,7 +154,7 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded) return;
         LatencyText.Text = Servers.SelectedItem is Profile item && TunEgress.UsesQuic(item) ? "Для HTTP/3 проверяется исходящий маршрут UDP." : "Задержка измеряется по TCP до сервера.";
-        if (Connection.Phase == Phase.Disconnected && Servers.SelectedItem != null)
+        if (!RecoveryBlocked && Connection.Phase == Phase.Disconnected && Servers.SelectedItem != null)
             Detail.Text = "Нажмите круглую кнопку, чтобы подключиться.";
         Render();
     }
@@ -182,10 +184,13 @@ public partial class MainWindow : Window
     private bool WantsSystem => SystemMode.IsChecked == true || AutoMode.IsChecked == true && !AutoTun;
     private string? beforeIp;
 
+    private bool RecoveryBlocked => proxy.HasRecovery || File.Exists(LocalData.TunRecovery) || Connection.Phase==Phase.RecoveryPending;
     private bool repaired;
     private bool systemCheckFailed;
     private bool tunBaselinePassed;
-    private async void RepairClick(object sender, RoutedEventArgs e)
+    private async void RepairClick(object sender, RoutedEventArgs e) => await RepairAsync(e);
+
+    private async Task RepairAsync(RoutedEventArgs e)
     {
         if (busy || verifying || closeRequested || exampleWindow) return;
         if (Connection.Active)
@@ -228,7 +233,13 @@ public partial class MainWindow : Window
             {
                 var review=await StaleTunRecovery.Review(LocalData.TunRecovery,true);
                 if(review.State!=StaleTunState.OwnedResidual || review.Record==null)
-                { LogStaleRecovery(review); return; }
+                {
+                    LogStaleRecovery(review);
+                    Detail.Text = review.State==StaleTunState.AlreadyClean && !File.Exists(LocalData.TunRecovery)
+                        ? "Восстановление TUN подтверждено. Теперь можно подключиться."
+                        : "Проверка TUN не завершена. Запись сохранена. Причина: "+review.Code+". Экспортируйте журнал.";
+                    return;
+                }
                 if(MessageBox.Show(this,
                     "Подтверждено собственное устройство предыдущего сеанса. Удалить только его? VPN не будет запускаться.",
                     Title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
@@ -269,9 +280,11 @@ public partial class MainWindow : Window
     private void Render()
     {
         var phase = Connection.Phase;
-        if (rendered != phase)
+        var pending = !Connection.Active && phase is (Phase.Disconnected or Phase.Error or Phase.RecoveryPending) && RecoveryBlocked;
+        var presentationPhase = pending ? Phase.RecoveryPending : phase;
+        if (rendered != presentationPhase)
         {
-            var state = StatusPresentation.For(phase);
+            var state = StatusPresentation.For(presentationPhase);
             var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(state.Color));
             Status.Text = state.Label;
             Status.Foreground = StatusGlyph.Foreground = brush;
@@ -283,36 +296,39 @@ public partial class MainWindow : Window
                 Pulse.BeginAnimation(OpacityProperty, new DoubleAnimation(.25, .9, TimeSpan.FromMilliseconds(850)) {
                     AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever
                 });
-            Tray?.Set(phase);
-            rendered = phase;
+            Tray?.Set(presentationPhase);
+            rendered = presentationPhase;
         }
 
         var connected = Connection.Active;
         var editable = !labRunning && !busy && !connected && phase != Phase.Disconnecting;
         var selected = Servers.SelectedItem as Profile;
-        ActionLabel.Text = phase switch {
+        ActionLabel.Text = pending ? (proxy.HasRecovery ? "Восстановить прокси" : "Проверить восстановление TUN") : phase switch {
             Phase.Connecting => "Отменить", Phase.Connected or Phase.Unstable => "Отключиться",
             Phase.Disconnecting => "Отключение…", Phase.Error => "Повторить попытку",
             Phase.RecoveryPending => "Требуется проверка восстановления", _ => "Подключиться"
         };
         AutomationProperties.SetName(Connect, ActionLabel.Text);
-        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery) && phase!=Phase.RecoveryPending;
-        RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !proxy.HasRecovery && !File.Exists(LocalData.TunRecovery);
+        Connect.IsEnabled = (phase == Phase.Connecting && operation != null) || connected || editable && (pending || selected != null);
+        RasLab.IsEnabled = FilterLab.IsEnabled = editable && selected != null && !RecoveryBlocked;
         Servers.IsEnabled = Modes.IsEnabled = UseWintun.IsEnabled = DiagnosticWindow.IsEnabled = editable;
-        SystemMode.IsEnabled = !proxy.HasRecovery;
-        TunMode.IsEnabled = TunWindows.SupportsWindows && !File.Exists(LocalData.TunRecovery) && !proxy.HasRecovery;
+        // Mode selection is not a network operation. The connection gate remains mandatory.
+        SystemMode.IsEnabled = editable;
+        TunMode.IsEnabled = editable && TunWindows.SupportsWindows;
+        Connect.ToolTip = pending ? "Проверить сохранённую запись. VPN не запустится до подтверждения восстановления." : null;
         ModeHint.Text = connected || phase is Phase.Connecting or Phase.Disconnecting
             ? "Для смены режима сначала отключите VPN."
             : proxy.HasRecovery ? "Есть запись восстановления прокси. Настройки не изменены. Нажмите «Восстановить прокси»."
             : File.Exists(LocalData.TunRecovery) ? "Запись восстановления TUN сохранена. Нажмите «Восстановить TUN» для безопасной проверки."
+            : pending ? "Восстановление не подтверждено. Проверьте исходную сеть; экспортируйте журнал."
             : !TunWindows.SupportsWindows ? "Для TUN нужна Windows 10 22H2 x64 или новее." : "";
 
 
         Paste.IsEnabled = Import.IsEnabled = Subscribe.IsEnabled = editable && storageReady;
         Rename.IsEnabled = Remove.IsEnabled = Paste.IsEnabled && selected != null;
         Latency.IsEnabled = selected != null && !measuring && !busy;
-        Repair.Content = !connected && proxy.HasRecovery ? "Восстановить прокси" : !connected && File.Exists(LocalData.TunRecovery) ? "Восстановить TUN" : "Исправить автоматически";
-        Repair.IsEnabled = !exampleWindow && !labRunning && (selected != null || proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) && !busy && !verifying && (editable || connected);
+        Repair.Content = !connected && proxy.HasRecovery ? "Восстановить прокси" : !connected && File.Exists(LocalData.TunRecovery) ? "Восстановить TUN" : pending ? "Проверить восстановление" : "Исправить автоматически";
+        Repair.IsEnabled = !exampleWindow && !labRunning && (selected != null || pending) && !busy && !verifying && (editable || connected);
         Verify.IsEnabled = connected && !manualVerification && !exampleWindow;
         SelectedServer.Text = selected?.DisplayName ?? "Выберите сервер";
         EmptyServers.Visibility = ProfilesList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -441,6 +457,15 @@ public partial class MainWindow : Window
     private async void ConnectClick(object sender, RoutedEventArgs e)
     {
         if (labRunning) labCancelled = true;
+        if (!Connection.Active && Connection.Phase is (Phase.Disconnected or Phase.Error or Phase.RecoveryPending) && RecoveryBlocked)
+        {
+            if (!busy && !closeRequested && !labRunning)
+            {
+                AddLog("RECOVERY_BUTTON · Проверка восстановления; VPN не запускается.");
+                await RepairAsync(e);
+            }
+            return;
+        }
         await ConnectAsync(sender);
     }
 
@@ -456,7 +481,7 @@ public partial class MainWindow : Window
         if (busy || Servers.SelectedItem is not Profile profile) return;
         if (sender != Repair) repaired = false;
 
-        if (proxy.HasRecovery || File.Exists(LocalData.TunRecovery)) { ReportProblem("Сначала восстановите настройки сети."); return; }
+        if (RecoveryBlocked) { ReportProblem("Сначала восстановите настройки сети."); Render(); return; }
         if (AutoMode.IsChecked == true || TunMode.IsChecked == true)
         {
             busy = true;

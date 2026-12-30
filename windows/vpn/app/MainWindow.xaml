@@ -22,7 +22,7 @@
     <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="23,20" MaxWidth="1250">
         <DockPanel Margin="0,0,0,18">
-          <Button DockPanel.Dock="Right" Content="⚙  Настройки" Click="SettingsClick" Margin="10,0,0,0" VerticalAlignment="Center"/>
+          <Button DockPanel.Dock="Right" x:Name="SettingsToggle" Content="⚙  Настройки" Click="SettingsClick" Margin="10,0,0,0" VerticalAlignment="Center"/>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Border Width="42" Height="42" Background="#733A6E8B" BorderBrush="#9D86C6E5" CornerRadius="12" BorderThickness="1" Margin="0,0,11,0">
               <Path Width="18" Height="22" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
