@@ -19,19 +19,44 @@ function Meta($v) {
 function Addr($v) {
   if ($null -eq $v -or [string]::IsNullOrWhiteSpace([string]$v)) { return 'UNKNOWN' }
   $s = [string]$v
-  $prefix = ''
-  if ($s.Contains('/')) { $parts=$s.Split('/'); if($parts.Count -ne 2 -or $parts[1] -notmatch '^\d{1,3}$'){return 'UNKNOWN'}; $s=$parts[0]; $prefix='/'+$parts[1] }
+  $prefixLength = $null
+  if ($s.Contains('/')) {
+    $parts=$s.Split('/')
+    if($parts.Count -ne 2 -or $parts[1] -notmatch '^[0-9]{1,3}$'){return 'UNKNOWN'}
+    $s=$parts[0]; $prefixLength=[int]$parts[1]
+  }
+  if($s.Contains('%') -and $s -notmatch '^[^%]+%[0-9]{1,10}$'){return 'UNKNOWN'}
   $ip = $null
   if (-not [Net.IPAddress]::TryParse($s,[ref]$ip)) { return 'UNKNOWN' }
-  if ($ip.Equals([Net.IPAddress]::Any)) { return 'ANY4'+$prefix }
-  if ($ip.Equals([Net.IPAddress]::IPv6Any)) { return 'ANY6'+$prefix }
-  if ([Net.IPAddress]::IsLoopback($ip)) { return 'LOOPBACK'+$prefix }
-  $h = New-Object Security.Cryptography.HMACSHA256
+  $scope=[long]0
+  if ([string]$ip.AddressFamily -eq 'InterNetwork') {
+    $family=4; $maxPrefix=32
+    if($s.Contains('%') -or $s -cne $ip.ToString()){return 'UNKNOWN'}
+  } elseif ([string]$ip.AddressFamily -eq 'InterNetworkV6') {
+    $family=6; $maxPrefix=128; $scope=[long]$ip.ScopeId
+    if($scope -lt 0 -or $scope -gt 4294967295){return 'UNKNOWN'}
+    if($s.Contains('%')){
+      $zone=$s.Split('%')[1]
+      if([long]$zone -gt 4294967295 -or [long]$zone -ne $scope){return 'UNKNOWN'}
+    }
+  } else { return 'UNKNOWN' }
+  $prefix=''
+  if($null -ne $prefixLength){if($prefixLength -gt $maxPrefix){return 'UNKNOWN'};$prefix='/'+[string]$prefixLength}
+  if ($family -eq 4 -and $ip.Equals([Net.IPAddress]::Any)) { return 'ANY4'+$prefix }
+  if ($family -eq 6 -and $scope -eq 0 -and $ip.Equals([Net.IPAddress]::IPv6Any)) { return 'ANY6'+$prefix }
+  # The HMAC input includes family and IPv6 zone identity; no raw address/scope output.
+  $payload=[byte[]](@([byte]$family)+@($ip.GetAddressBytes()))
+  if($family -eq 6){$payload=[byte[]](@($payload)+@([BitConverter]::GetBytes([long]$scope)))}
+  $keyBytes=[Convert]::FromBase64String($env:PMT_DOCTOR_KEY)
+  if($keyBytes.Length -ne 32){[Array]::Clear($keyBytes,0,$keyBytes.Length);throw 'invalid session key length'}
+  $h = $null
   try {
-    $h.Key = [Convert]::FromBase64String($env:PMT_DOCTOR_KEY)
-    $hash = [BitConverter]::ToString($h.ComputeHash($ip.GetAddressBytes())).Replace('-','').Substring(0,20)
-    return ('IP'+$(if($ip.AddressFamily -eq 'InterNetwork'){4}else{6})+'_'+$hash+$prefix)
-  } finally { $h.Dispose() }
+    $h=New-Object Security.Cryptography.HMACSHA256
+    $h.Key=$keyBytes
+    $hash=[BitConverter]::ToString($h.ComputeHash($payload)).Replace('-','').Substring(0,20)
+    $label=if([Net.IPAddress]::IsLoopback($ip)){'LOOPBACK'}else{'IP'}
+    return ($label+$family+'_'+$hash+$prefix)
+  } finally { if($null -ne $h){$h.Dispose()};[Array]::Clear($keyBytes,0,$keyBytes.Length) }
 }
 function Ver($v) { if([string]$v -match '^\d{1,8}(\.\d{1,8}){1,4}$'){[string]$v}else{Meta $v} }
 function V($v) { if($null -eq $v){'UNKNOWN'} else {Meta $v} }
@@ -89,8 +114,8 @@ try {
       $nip=@([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces())
       foreach($x in (Limit $nip 500 'IP interfaces')) {
         $i4=$null; $i6=$null
-        try{$i4=$x.GetIPProperties().GetIPv4Properties().Index}catch{}
-        try{$i6=$x.GetIPProperties().GetIPv6Properties().Index}catch{}
+        try{$i4=$x.GetIPProperties().GetIPv4Properties().Index}catch{Missing 'IPv4 interface properties unavailable'}
+        try{$i6=$x.GetIPProperties().GetIPv6Properties().Index}catch{Missing 'IPv6 interface properties unavailable'}
         D "IP interface IF4=$(V $i4) IF6=$(V $i6) type=$($x.NetworkInterfaceType) state=$($x.OperationalStatus)"
       }
     }
