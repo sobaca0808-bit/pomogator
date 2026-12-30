@@ -1,0 +1,42 @@
+name: ND-001 pure collector protocol compile-only
+on:
+  push:
+    branches: [diagnostic/network-doctor-nd001-isolation-lab]
+    paths:
+      - 'windows/network-doctor/nd001-protocol/**'
+      - '.github/workflows/network-doctor-nd001-protocol.yml'
+permissions:
+  contents: read
+jobs:
+  protocol-syntax:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Extract exact pure parser and compile only a temporary library
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $path=Join-Path $env:GITHUB_WORKSPACE 'windows\network-doctor\Doctor.cs'
+          $s=[IO.File]::ReadAllText($path)
+          $begin='// BEGIN ND001 COLLECTOR PROTOCOL (pure data; no Windows commands or IO)'
+          $end='// END ND001 COLLECTOR PROTOCOL'
+          $i=$s.IndexOf($begin,[StringComparison]::Ordinal)
+          $j=$s.IndexOf($end,[StringComparison]::Ordinal)
+          if($i -lt 0 -or $j -le $i -or $i -ne $s.LastIndexOf($begin,[StringComparison]::Ordinal) -or $j -ne $s.LastIndexOf($end,[StringComparison]::Ordinal)){throw 'Invalid extraction markers'}
+          $body=$s.Substring($i,$j+$end.Length-$i).Replace("`r`n","`n")+"`n"
+          $dir=Join-Path $env:RUNNER_TEMP "ND001-PROTOCOL-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if(Test-Path -LiteralPath $dir){throw 'Temp directory already exists'}
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $src=Join-Path $dir 'CollectorProtocol.cs'; $out=Join-Path $dir 'CollectorProtocol.dll'
+          [IO.File]::WriteAllText($src,"using System;`nusing System.Collections.Generic;`nusing System.IO;`nusing System.Xml;`n"+$body,(New-Object Text.UTF8Encoding($false)))
+          $sha=[Security.Cryptography.SHA256]::Create()
+          try {$hash=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)))).Replace('-','')}finally{$sha.Dispose()}
+          Write-Host "PURE_BODY_SHA256=$hash COMMIT=$env:GITHUB_SHA"
+          $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /target:library /platform:x64 /warnaserror+ /reference:System.Xml.dll "/out:$out" $src
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'Pure parser compilation failed'}
+          Write-Host 'PURE_PROTOCOL_COMPILE_PASS; TEMP_DLL_NOT_LOADED_OR_EXECUTED; DOCTOR_NOT_BUILT'
