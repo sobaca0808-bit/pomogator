@@ -1,0 +1,36 @@
+name: ND-001 ABI SDK compile-only verification
+on:
+  push:
+    branches: [diagnostic/network-doctor-nd001-isolation-lab]
+    paths:
+      - 'windows/network-doctor/nd001-abi/**'
+      - '.github/workflows/network-doctor-nd001-abi.yml'
+permissions:
+  contents: read
+jobs:
+  abi-sdk:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile static assertions only (object file, never executed)
+        shell: cmd
+        run: |
+          @echo off
+          set "LAB=%RUNNER_TEMP%\ND001-ABI-%GITHUB_RUN_ID%-%GITHUB_RUN_ATTEMPT%"
+          if exist "%LAB%" exit /b 1
+          mkdir "%LAB%" || exit /b 1
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          echo WINDOWS_SDK=%WindowsSDKVersion%
+          echo VCTOOLS=%VCToolsVersion%
+          pushd "%LAB%" || exit /b 1
+          cl /nologo /std:c++17 /EHsc /W4 /c /DUNICODE /D_UNICODE /Fo:AbiSdkCheck.obj "%GITHUB_WORKSPACE%\windows\network-doctor\nd001-abi\AbiSdkCheck.cpp" || exit /b 1
+          if not exist AbiSdkCheck.obj exit /b 1
+          echo ABI_NATIVE_STATIC_ASSERTIONS_PASS
+          echo NO_LINK_NO_EXECUTION
+          popd
