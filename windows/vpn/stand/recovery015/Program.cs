@@ -10,7 +10,7 @@ if(args.SequenceEqual(new[]{"unknown"}))
 {
     if(File.Exists(LocalData.Profiles)||File.Exists(LocalData.TunRecovery)||File.Exists(LocalData.Recovery))
         throw new Exception("User data not empty");
-    var profiles=Profiles.ParseList("vless://11111111-2222-4333-8444-555555555555@192.0.2.1:443?security=none&type=tcp#UI-fixture",false);
+    var profiles=Profiles.ParseList("vless://11111111-2222-4333-8444-555555555555@127.0.0.1:443?security=none&type=tcp#UI-fixture",false);
     LocalData.Save(LocalData.Profiles,profiles.ToArray());
     File.WriteAllBytes(LocalData.TunRecovery,marker);
 }
