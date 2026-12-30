@@ -205,7 +205,7 @@ try {
           if($m.Count -gt 0){D "latest_utc=$($m[0].TimeCreated.ToUniversalTime().ToString('o'))"}
         }
       } catch {
-        if($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*'){D 'No matching retained events during selected window; audit availability UNKNOWN'}
+        if($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*'){D 'No matching retained events during selected window';Missing 'audit availability UNKNOWN'}
         else {Missing ('Security log unavailable '+$_.Exception.GetType().Name)}
       }
       D 'No event is not evidence that no filter blocked a packet; no socket attribution.'

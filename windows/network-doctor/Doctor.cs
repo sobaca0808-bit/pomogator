@@ -132,7 +132,9 @@ internal static class Doctor
     sealed class Result { public bool Ok; public string Text; }
     static Result Run(string file, string arg, string input, string section, int seconds)
     {
+        if(cancelled) return Unknown("cancelled before process start");
         var b = new StringBuilder(); var errors = new StringBuilder(); bool truncated = false; bool errorTruncated=false;
+        bool outputDone=false, errorDone=false;
         int cap = 600000;
         try
         {
@@ -144,12 +146,16 @@ internal static class Doctor
             using(var p = new Process { StartInfo=psi })
             {
                 p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                    if(e.Data==null) return;
-                    lock(b) { if(b.Length+e.Data.Length+2 <= cap) b.AppendLine(e.Data); else truncated=true; }
+                    lock(b) {
+                        if(e.Data==null) outputDone=true;
+                        else if(b.Length+e.Data.Length+2 <= cap) b.AppendLine(e.Data); else truncated=true;
+                    }
                 };
                 p.ErrorDataReceived += delegate(object sender,DataReceivedEventArgs e) {
-                    if(e.Data==null) return;
-                    lock(errors) { if(errors.Length+e.Data.Length+2<=65536) errors.AppendLine(e.Data); else errorTruncated=true; }
+                    lock(errors) {
+                        if(e.Data==null) errorDone=true;
+                        else if(errors.Length+e.Data.Length+2<=65536) errors.AppendLine(e.Data); else errorTruncated=true;
+                    }
                 };
                 if(!p.Start()) return Unknown("process start failed");
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
@@ -159,12 +165,29 @@ internal static class Doctor
                 {
                     if(cancelled || sw.Elapsed.TotalSeconds>=seconds)
                     {
-                        try { if(!p.HasExited) p.Kill(); } catch(InvalidOperationException) {}
-                        p.WaitForExit(3000);
-                        return Unknown(cancelled ? "cancelled" : "timeout");
+                        string reason=cancelled ? "cancelled" : "timeout";
+                        try {
+                            if(!p.HasExited) p.Kill();
+                            if(!p.WaitForExit(3000)) { cancelled=true; return Unknown(reason+"; child termination unconfirmed; audit halted"); }
+                        } catch(Exception e) {
+                            cancelled=true;
+                            return Unknown(reason+"; child termination unconfirmed "+Code(e)+"; audit halted");
+                        }
+                        return Unknown(reason);
                     }
                 }
-                p.WaitForExit(); // drain both async streams after process exit
+                // Read completion is also bounded: descendants may retain a pipe handle.
+                while(true) {
+                    bool outEof, errEof;
+                    lock(b) outEof=outputDone;
+                    lock(errors) errEof=errorDone;
+                    if(cancelled || sw.Elapsed.TotalSeconds>=seconds) {
+                        cancelled=true;
+                        return Unknown("output drain interrupted or timed out; audit halted");
+                    }
+                    if(outEof && errEof) break;
+                    Thread.Sleep(20);
+                }
                 string output;
                 lock(b) output=b.ToString();
                 if(truncated) return Unknown("output limit; partial stream discarded");
@@ -254,7 +277,9 @@ internal static class Doctor
                     if(total>50000) throw new InvalidOperationException("enumeration cap");
                     if(providers)
                         for(int i=0;i<n;i++) {
-                            var v=(ProviderHead)Marshal.PtrToStructure(Marshal.ReadIntPtr(arr,i*IntPtr.Size),typeof(ProviderHead));
+                            IntPtr ptr=Marshal.ReadIntPtr(arr,i*IntPtr.Size);
+                            if(ptr==IntPtr.Zero) throw new InvalidOperationException("null provider entry");
+                            var v=(ProviderHead)Marshal.PtrToStructure(ptr,typeof(ProviderHead));
                             D("provider="+Safe(Marshal.PtrToStringUni(v.name))+" flags=0x"+v.flags.ToString("X"));
                         }
                 } finally { if(arr!=IntPtr.Zero) FwpmFreeMemory0(ref arr); }
@@ -328,17 +353,18 @@ internal static class Doctor
     {
         if(!Running("RasMan")) { D("RasMan not already running; no activation"); throw new InvalidOperationException(); }
         int size=Marshal.SizeOf(typeof(RasConn));
-        uint bytes=(uint)size,count;
+        uint bytes=(uint)size,count,capacity=(uint)size;
         IntPtr buf=Marshal.AllocHGlobal(size);
         try {
             Marshal.WriteInt32(buf,size);
             uint code=RasEnumConnectionsW(buf,ref bytes,out count);
             if(code==603 && bytes>size && bytes<=1024*1024) {
-                Marshal.FreeHGlobal(buf); buf=IntPtr.Zero; buf=Marshal.AllocHGlobal((int)bytes);
+                Marshal.FreeHGlobal(buf); buf=IntPtr.Zero; capacity=bytes; buf=Marshal.AllocHGlobal((int)capacity);
                 Marshal.WriteInt32(buf,size); code=RasEnumConnectionsW(buf,ref bytes,out count);
             }
             Check(code,"RasEnumConnections");
-            if((long)count*size>bytes) throw new InvalidOperationException();
+            if(bytes>capacity || (long)count*size>bytes || (long)count*size>capacity)
+                throw new InvalidOperationException("RAS buffer length");
             int pppoe=0;
             for(int i=0;i<count;i++) {
                 var c=(RasConn)Marshal.PtrToStructure(IntPtr.Add(buf,i*size),typeof(RasConn));
@@ -360,7 +386,9 @@ internal static class Doctor
         r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c echo STATUS=OK",null,"TEST",3);
         if(!r.Ok)return 1;
         cancelled=true; r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1); cancelled=false;
-        if(r.Ok || !r.Text.Contains("UNKNOWN"))return 1;
+        if(r.Ok || !r.Text.Contains("cancelled before process start"))return 1;
+        r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),"-NoProfile -NonInteractive -Command Start-Sleep 30",null,"TEST",1);
+        if(r.Ok || cancelled || !r.Text.Contains("timeout"))return 1;
         r=Run(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
             PowerShellArgs("$ErrorActionPreference='Stop'; Write-Output \"D|CONTROL\"; Write-Output 'STATUS=OK'"), null, "TEST",10);
         if(!r.Ok || !r.Text.Contains("CONTROL")) {Console.WriteLine(r.Text);return 1;}
