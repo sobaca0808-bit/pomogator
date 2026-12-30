@@ -1,0 +1,313 @@
+[
+  {
+    "id": "complete-lf",
+    "stdout": "D|CONTROL\nSTATUS=OK\n",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1
+  },
+  {
+    "id": "complete-crlf",
+    "stdout": "D|IF=1\r\nD|MTU=1480\r\nSTATUS=OK\r\n",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 2
+  },
+  {
+    "id": "complete-no-trailing-newline",
+    "stdout": "D|visible_count=0\nSTATUS=OK",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1
+  },
+  {
+    "id": "empty",
+    "stdout": "",
+    "complete": false,
+    "reason": "MISSING_COMPLETION",
+    "rows": 0
+  },
+  {
+    "id": "marker-only",
+    "stdout": "STATUS=OK\n",
+    "complete": false,
+    "reason": "EMPTY",
+    "rows": 0
+  },
+  {
+    "id": "missing-marker",
+    "stdout": "D|IF=1\n",
+    "complete": false,
+    "reason": "MISSING_COMPLETION",
+    "rows": 1
+  },
+  {
+    "id": "reported-unknown-raw-omitted",
+    "stdout": "D|count=0\nSTATUS=UNKNOWN unpublished-token\nD|coverage=UNKNOWN\n",
+    "complete": false,
+    "reason": "REPORTED_UNKNOWN",
+    "rows": 2,
+    "must_not_contain": "unpublished-token"
+  },
+  {
+    "id": "no-rights",
+    "stdout": "STATUS=UNKNOWN withheld-access-detail\n",
+    "complete": false,
+    "reason": "REPORTED_UNKNOWN",
+    "rows": 0,
+    "must_not_contain": "withheld-access-detail"
+  },
+  {
+    "id": "native-api-failure",
+    "stdout": "D|native-error=0x5\nSTATUS=UNKNOWN\n",
+    "exit_code": 1,
+    "complete": false,
+    "reason": "EXIT_NONZERO",
+    "rows": 1
+  },
+  {
+    "id": "unknown-then-ok",
+    "stdout": "STATUS=UNKNOWN\nD|count=0\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "duplicate-ok",
+    "stdout": "D|x\nSTATUS=OK\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "after-ok",
+    "stdout": "D|x\nSTATUS=OK\nD|forged\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "unexpected-banner",
+    "stdout": "banner\nD|x\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "unexpected-unknown-prefix",
+    "stdout": "STATUS=UNKNOWNFORGED\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "empty-data",
+    "stdout": "D|\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "internal-blank",
+    "stdout": "D|x\n\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "bare-cr",
+    "stdout": "D|x\rSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "control-char",
+    "stdout": "D|x\u001b[0m\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "bidi-char",
+    "stdout": "D|x\u202ey\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "nonbmp-char",
+    "stdout": "D|x\ud83d\ude00\nSTATUS=OK\n",
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "unicode-cyrillic",
+    "stdout": "D|\u0420\u0443\u0441\u0441\u043a\u043e\u0435 \u0438\u043c\u044f\nSTATUS=OK\n",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1
+  },
+  {
+    "id": "nonzero-exit-ok-marker",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "exit_code": 2,
+    "complete": false,
+    "reason": "EXIT_NONZERO",
+    "rows": 1
+  },
+  {
+    "id": "stderr-raw-secret-omitted",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "error private-token",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1,
+    "must_not_contain": "private-token"
+  },
+  {
+    "id": "stderr-empty-whitespace",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": " \r\n",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1
+  },
+  {
+    "id": "stderr-progress",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"/></Objs>",
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1,
+    "progress_only": true
+  },
+  {
+    "id": "stderr-mixed",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"/><S S=\"error\">secret-error</S></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1,
+    "must_not_contain": "secret-error"
+  },
+  {
+    "id": "stderr-nested-error",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"><S S=\"error\">hidden-detail</S></Obj></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1,
+    "must_not_contain": "hidden-detail"
+  },
+  {
+    "id": "stderr-xml-dtd",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<!DOCTYPE Objs [<!ENTITY x 'test'>]><Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"progress\">&x;</S></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "stderr-wrong-namespace",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs><Obj S=\"progress\"/></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "stderr-truncated",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr_truncated": true,
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "line-cap",
+    "stdout_repeat": {
+      "prefix": "D|",
+      "char": "x",
+      "count": 4095,
+      "suffix": "\nSTATUS=OK\n"
+    },
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "line-cap-exact",
+    "stdout_repeat": {
+      "prefix": "D|",
+      "char": "x",
+      "count": 4094,
+      "suffix": "\nSTATUS=OK\n"
+    },
+    "complete": true,
+    "reason": "COLLECTED",
+    "rows": 1
+  },
+  {
+    "id": "stdout-cap",
+    "stdout_repeat": {
+      "prefix": "D|",
+      "char": "x",
+      "count": 600000,
+      "suffix": "\nSTATUS=OK\n"
+    },
+    "complete": false,
+    "reason": "STDOUT_LIMIT",
+    "rows": 0
+  },
+  {
+    "id": "row-cap",
+    "stdout_repeat": {
+      "prefix": "",
+      "char": "D|x\n",
+      "count": 8193,
+      "suffix": "STATUS=OK\n"
+    },
+    "complete": false,
+    "reason": "FRAMING",
+    "rows": 0
+  },
+  {
+    "id": "stderr-cap",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr_repeat": {
+      "prefix": "",
+      "char": "x",
+      "count": 65537,
+      "suffix": ""
+    },
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "stderr-malformed-xml",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "stderr-root-comment",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><!--unexpected--><Obj S=\"progress\"/></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  },
+  {
+    "id": "stderr-error-type",
+    "stdout": "D|x\nSTATUS=OK\n",
+    "stderr": "#< CLIXML\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\"><TN><T>System.Management.Automation.ErrorRecord</T></TN></Obj></Objs>",
+    "complete": false,
+    "reason": "STDERR",
+    "rows": 1
+  }
+]
