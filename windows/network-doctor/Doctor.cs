@@ -337,7 +337,10 @@ internal static class Doctor
             if(missing || !tcp4 || !tcp6) D("REVIEW: каталог требует проверки; не доказательство причины 10054.");
         } finally { Marshal.FreeHGlobal(buf); }
     }
-    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    // ND-001 A05: Windows SDK 10.0.26100.0 x64 compile-only assertions
+    // establish RASCONNW size=1388 and native pack-4 offsets. Validate the
+    // CLR projection at runtime BEFORE making a RAS API call.
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode, Pack=4)]
     struct RasConn {
         public uint size; public IntPtr handle;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst=257)] public string entry;
@@ -349,8 +352,20 @@ internal static class Doctor
     }
     [DllImport("rasapi32.dll",CharSet=CharSet.Unicode)] static extern uint RasEnumConnectionsW(IntPtr buffer,ref uint bytes,out uint count);
     [DllImport("iphlpapi.dll")] static extern uint ConvertInterfaceLuidToIndex(ref ulong luid,out uint index);
+    static void RequireRasLayout()
+    {
+        Type t=typeof(RasConn);
+        if(!Environment.Is64BitProcess || Marshal.SizeOf(t)!=1388)
+            throw new InvalidOperationException("RASCONNW x64 ABI size mismatch");
+        string[] fields={"size","handle","entry","deviceType","deviceName","phonebook","subEntry","guid","flags","luidLow","luidHigh","correlation"};
+        int[] offsets={0,4,12,526,560,818,1340,1344,1360,1364,1368,1372};
+        for(int i=0;i<fields.Length;i++)
+            if(Marshal.OffsetOf(t,fields[i]).ToInt64()!=offsets[i])
+                throw new InvalidOperationException("RASCONNW x64 ABI offset mismatch");
+    }
     static void Ras()
     {
+        RequireRasLayout();
         if(!Running("RasMan")) { D("RasMan not already running; no activation"); throw new InvalidOperationException(); }
         int size=Marshal.SizeOf(typeof(RasConn));
         uint bytes=(uint)size,count,capacity=(uint)size;
@@ -379,6 +394,7 @@ internal static class Doctor
     }
     static int SelfTest()
     {
+        try { RequireRasLayout(); } catch { return 1; }
         if(!IsProgressOnly("#< CLIXML\n<Objs><Obj S=\"progress\" /></Objs>") || IsProgressOnly("#< CLIXML\n<Objs><S S=\"error\">error</S></Objs>") || IsProgressOnly("not XML"))return 1;
         if(Marshal.SizeOf(typeof(Proto))!=628 || Safe("vless://secret")!="[redacted]" || Safe("192.0.2.1")!="[redacted]" || Safe("klim6.sys")!="klim6.sys") return 1;
         var r=Run(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c exit 7",null,"TEST",3);
