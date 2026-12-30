@@ -1,4 +1,4 @@
-﻿name: 0.4.15 experiment 015 regression personal test exact ZIP acceptance
+﻿name: 0.4.15 experiment 015 UI acceptance test exact ZIP acceptance
 on:
   push:
     branches: [test/0415-recovery-controls]
@@ -75,12 +75,6 @@ jobs:
       - name: Scan complete runtime ZIP and all expanded files
         shell: pwsh
         run: ./windows/vpn/stand/Delivery-Defender-0413-010.ps1 -Stage runtime
-      - name: Actual UI regression on exact scanned candidate
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery015/Verify-Controls.ps1 -Exe runtime-expanded/PomogatorVpn.exe -Fixture fixture-build/UiTests.dll
       - name: Upload exact candidate for protected Chrome download
         id: candidate
         uses: actions/upload-artifact@v7
@@ -88,6 +82,12 @@ jobs:
           path: runtime-stage/PomogatorVpn-0.4.15-win-x64.zip
           archive: false
           retention-days: 30
+      - name: Actual UI regression on exact scanned candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery015/Verify-Controls.ps1 -Exe runtime-expanded/PomogatorVpn.exe -Fixture fixture-build/UiTests.dll
       - name: Actual Chrome download with Safe Browsing active; stop on warning
         shell: pwsh
         env:

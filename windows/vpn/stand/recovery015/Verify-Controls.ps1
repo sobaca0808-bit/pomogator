@@ -19,7 +19,7 @@ $exe=(Resolve-Path $Exe).Path
 function Seed([string]$mode){& dotnet $fixture $mode;if($LASTEXITCODE -ne 0){throw 'Fixture failed'}}
 function Launch {
   $script:proc=Start-Process $exe -WorkingDirectory (Split-Path $exe) -PassThru
-  Wait-Until {$proc.Refresh();if($proc.HasExited){throw 'Application exited'};if($proc.MainWindowHandle){return $AE::FromHandle($proc.MainWindowHandle)}} 'No main window'
+  Wait-Until {$proc.Refresh();if($proc.HasExited){throw 'Application exited'};$hwnd=$proc.MainWindowHandle;if($hwnd -ne [IntPtr]::Zero){try{return $AE::FromHandle($hwnd)}catch [System.ArgumentException]{}}} 'No main window'
 }
 function Close-App {
   if(!$proc.CloseMainWindow()){throw 'Close rejected'}
