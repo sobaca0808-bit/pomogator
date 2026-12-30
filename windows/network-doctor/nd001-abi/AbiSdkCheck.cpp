@@ -1,6 +1,7 @@
 // ND-001 A05 native SDK compile-only check. No executable, no Windows API calls.
-// Expected layout derives from the existing x64 sequential managed declarations;
-// it must be confirmed independently with Marshal.SizeOf/OffsetOf before A05 PASS.
+// Native SDK expected offsets. RAS offsets below test the independent pack-4
+// hypothesis after SDK rejected the planned default managed x64 layout.
+// Managed Marshal.SizeOf/OffsetOf must still be confirmed before A05 PASS.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #ifndef _WIN32_WINNT
@@ -55,22 +56,23 @@ OFFSET(WSAPROTOCOL_INFOW,dwProviderReserved,112);
 OFFSET(WSAPROTOCOL_INFOW,szProtocol,116);
 SAME(sizeof(WSAPROTOCOL_INFOW::szProtocol)/sizeof(WCHAR),256);
 
-SAME(sizeof(RASCONNW),1392);
+// SDK run #2 rejected the default-layout calculation. Test pack-4 hypothesis.
+SAME(sizeof(RASCONNW),1388);
 OFFSET(RASCONNW,dwSize,0);
-OFFSET(RASCONNW,hrasconn,8);
-OFFSET(RASCONNW,szEntryName,16);
-OFFSET(RASCONNW,szDeviceType,530);
-OFFSET(RASCONNW,szDeviceName,564);
-OFFSET(RASCONNW,szPhonebook,822);
-OFFSET(RASCONNW,dwSubEntry,1344);
-OFFSET(RASCONNW,guidEntry,1348);
-OFFSET(RASCONNW,dwFlags,1364);
-OFFSET(RASCONNW,luid,1368);
-OFFSET(RASCONNW,guidCorrelationId,1376);
-SAME(sizeof(RASCONNW::szEntryName)/sizeof(WCHAR),257);
-SAME(sizeof(RASCONNW::szDeviceType)/sizeof(WCHAR),17);
-SAME(sizeof(RASCONNW::szDeviceName)/sizeof(WCHAR),129);
-SAME(sizeof(RASCONNW::szPhonebook)/sizeof(WCHAR),260);
+OFFSET(RASCONNW,hrasconn,4);
+OFFSET(RASCONNW,szEntryName,12);
+OFFSET(RASCONNW,szDeviceType,526);
+OFFSET(RASCONNW,szDeviceName,560);
+OFFSET(RASCONNW,szPhonebook,818);
+OFFSET(RASCONNW,dwSubEntry,1340);
+OFFSET(RASCONNW,guidEntry,1344);
+OFFSET(RASCONNW,dwFlags,1360);
+OFFSET(RASCONNW,luid,1364);
+OFFSET(RASCONNW,guidCorrelationId,1372);
+SAME(sizeof(((RASCONNW*)nullptr)->szEntryName)/sizeof(WCHAR),257);
+SAME(sizeof(((RASCONNW*)nullptr)->szDeviceType)/sizeof(WCHAR),17);
+SAME(sizeof(((RASCONNW*)nullptr)->szDeviceName)/sizeof(WCHAR),129);
+SAME(sizeof(((RASCONNW*)nullptr)->szPhonebook)/sizeof(WCHAR),260);
 OFFSET(FWPM_PROVIDER0,providerKey,0);
 OFFSET(FWPM_PROVIDER0,displayData,16);
 OFFSET(FWPM_DISPLAY_DATA0,name,0);
