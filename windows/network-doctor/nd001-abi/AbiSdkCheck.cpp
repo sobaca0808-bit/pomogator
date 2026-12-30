@@ -1,0 +1,86 @@
+// ND-001 A05 native SDK compile-only check. No executable, no Windows API calls.
+// Expected layout derives from the existing x64 sequential managed declarations;
+// it must be confirmed independently with Marshal.SizeOf/OffsetOf before A05 PASS.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <winsock2.h>
+#include <windows.h>
+#include <ws2spi.h>
+#include <ras.h>
+#include <fwpmu.h>
+#include <netioapi.h>
+#include <cstddef>
+#include <type_traits>
+
+#define SAME(expr, val) static_assert((expr)==(val), #expr " differs from planned managed value " #val)
+#define OFFSET(T,f,val) SAME(offsetof(T,f), val)
+SAME(sizeof(void*),8);
+SAME(sizeof(WCHAR),2);
+SAME(sizeof(GUID),16);
+SAME(sizeof(DWORD),4);
+SAME(sizeof(int),4);
+SAME(sizeof(LUID),8);
+OFFSET(LUID,LowPart,0);
+OFFSET(LUID,HighPart,4);
+SAME(sizeof(NET_LUID),8);
+OFFSET(NET_LUID,Value,0);
+
+SAME(sizeof(WSAPROTOCOL_INFOW),628);
+OFFSET(WSAPROTOCOL_INFOW,dwServiceFlags1,0);
+OFFSET(WSAPROTOCOL_INFOW,dwServiceFlags2,4);
+OFFSET(WSAPROTOCOL_INFOW,dwServiceFlags3,8);
+OFFSET(WSAPROTOCOL_INFOW,dwServiceFlags4,12);
+OFFSET(WSAPROTOCOL_INFOW,dwProviderFlags,16);
+OFFSET(WSAPROTOCOL_INFOW,ProviderId,20);
+OFFSET(WSAPROTOCOL_INFOW,dwCatalogEntryId,36);
+OFFSET(WSAPROTOCOL_INFOW,ProtocolChain,40);
+SAME(sizeof(WSAPROTOCOLCHAIN),32);
+OFFSET(WSAPROTOCOLCHAIN,ChainLen,0);
+OFFSET(WSAPROTOCOLCHAIN,ChainEntries,4);
+SAME(sizeof(WSAPROTOCOLCHAIN::ChainEntries)/sizeof(DWORD),7);
+OFFSET(WSAPROTOCOL_INFOW,iVersion,72);
+OFFSET(WSAPROTOCOL_INFOW,iAddressFamily,76);
+OFFSET(WSAPROTOCOL_INFOW,iMaxSockAddr,80);
+OFFSET(WSAPROTOCOL_INFOW,iMinSockAddr,84);
+OFFSET(WSAPROTOCOL_INFOW,iSocketType,88);
+OFFSET(WSAPROTOCOL_INFOW,iProtocol,92);
+OFFSET(WSAPROTOCOL_INFOW,iProtocolMaxOffset,96);
+OFFSET(WSAPROTOCOL_INFOW,iNetworkByteOrder,100);
+OFFSET(WSAPROTOCOL_INFOW,iSecurityScheme,104);
+OFFSET(WSAPROTOCOL_INFOW,dwMessageSize,108);
+OFFSET(WSAPROTOCOL_INFOW,dwProviderReserved,112);
+OFFSET(WSAPROTOCOL_INFOW,szProtocol,116);
+SAME(sizeof(WSAPROTOCOL_INFOW::szProtocol)/sizeof(WCHAR),256);
+
+SAME(sizeof(RASCONNW),1392);
+OFFSET(RASCONNW,dwSize,0);
+OFFSET(RASCONNW,hrasconn,8);
+OFFSET(RASCONNW,szEntryName,16);
+OFFSET(RASCONNW,szDeviceType,530);
+OFFSET(RASCONNW,szDeviceName,564);
+OFFSET(RASCONNW,szPhonebook,822);
+OFFSET(RASCONNW,dwSubEntry,1344);
+OFFSET(RASCONNW,guidEntry,1348);
+OFFSET(RASCONNW,dwFlags,1364);
+OFFSET(RASCONNW,luid,1368);
+OFFSET(RASCONNW,guidCorrelationId,1376);
+SAME(sizeof(RASCONNW::szEntryName)/sizeof(WCHAR),257);
+SAME(sizeof(RASCONNW::szDeviceType)/sizeof(WCHAR),17);
+SAME(sizeof(RASCONNW::szDeviceName)/sizeof(WCHAR),129);
+SAME(sizeof(RASCONNW::szPhonebook)/sizeof(WCHAR),260);
+OFFSET(FWPM_PROVIDER0,providerKey,0);
+OFFSET(FWPM_PROVIDER0,displayData,16);
+OFFSET(FWPM_DISPLAY_DATA0,name,0);
+OFFSET(FWPM_DISPLAY_DATA0,description,8);
+OFFSET(FWPM_PROVIDER0,flags,32);
+// Doctor reads only the prefix. This is not a full provider struct declaration.
+struct ProviderHeadProjection {GUID id;wchar_t* name;wchar_t* description;UINT32 flags;};
+SAME(sizeof(ProviderHeadProjection),40);
+OFFSET(ProviderHeadProjection,id,0);
+OFFSET(ProviderHeadProjection,name,16);
+OFFSET(ProviderHeadProjection,description,24);
+OFFSET(ProviderHeadProjection,flags,32);
+static_assert(sizeof(ProviderHeadProjection)<=sizeof(FWPM_PROVIDER0),"provider prefix exceeds native struct");
