@@ -11,7 +11,7 @@
 #include <ws2spi.h>
 #include <ras.h>
 #include <fwpmu.h>
-#include <netioapi.h>
+#include <ifdef.h>
 #include <cstddef>
 #include <type_traits>
 
