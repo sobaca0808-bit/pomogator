@@ -396,6 +396,7 @@ internal static class TunWindows
             var identity=SessionInstance(record,record.PnpInstanceId) && expected!=Guid.Empty && record.DeviceLaunchAttempted;
             bool absent;
             Guid? reusedBy=null;
+            bool legacyClean=false, registrationOnly=false;
             if(identity)
             {
                 var state=DeviceState(record.PnpInstanceId);
@@ -423,6 +424,10 @@ internal static class TunWindows
                 {
                     if(state!=PnpState.Absent)return Refuse("pnp-state-unconfirmed");
                     absent=Find(record)==null && !Registration(expected).Exists;
+                    // A connection registration can outlive an already removed PnP device.
+                    // Archive the journal only, never touch the registry or an adapter.
+                    if(!absent && IsExactOrphanRegistration(record,peer))
+                        absent=registrationOnly=true;
                 }
             }
             else if(record.PnpInstanceId!=null || record.TapGuid!=null)
@@ -430,11 +435,26 @@ internal static class TunWindows
             else if(!record.DeviceLaunchAttempted)
                 absent=Find(record)==null && (expected==Guid.Empty || !Registration(expected).Exists);
             else if(record.UseTap)
-                absent=LegacyNoTapDevice(record); // no exact ID: any potential TAP is ambiguity
+                {
+                absent=LegacyNoTapDevice(record);
+                // With no identity, an unrelated TAP is not evidence that the old
+                // session is still active. Require confirmed engine exit and the
+                // entire original network; do not infer ownership of any device.
+                if(!absent && LegacyNetworkClean(record,peer))
+                    absent=legacyClean=true;
+            }
             else return Refuse("legacy-wintun-identity-missing");
             if(!absent)return Refuse("original-device-absence-unconfirmed");
-            if(HasSessionAliasRegistration(record))return Refuse("session-alias-registration-present");
+            if(HasSessionAliasRegistration(record,registrationOnly?expected:null))return Refuse("session-alias-registration-present");
             if(!await NoSessionRouteOrAddress(record,peer,diagnostic))return StaleTunState.Unknown;
+            if(legacyClean || registrationOnly)
+            {
+                if(legacyClean && !LegacyNetworkClean(record,peer) ||
+                    registrationOnly && !IsExactOrphanRegistration(record,peer) ||
+                    HasSessionAliasRegistration(record,registrationOnly?expected:null))
+                    return Refuse("original-network-unconfirmed");
+                diagnostic?.Invoke(registrationOnly?"exact-orphan-registration-no-network-effects":"legacy-no-network-effects");
+            }
             if(reusedBy is Guid foreignGuid)
             {
                 var current=Registration(foreignGuid);
@@ -450,12 +470,31 @@ internal static class TunWindows
         catch(Exception){return Refuse("windows-inspection-failed");}
     }
 
-    private static bool HasSessionAliasRegistration(TunRecovery record)
+    private static bool LegacyNetworkClean(TunRecovery record,IPAddress peer) =>
+        record.CoreExitConfirmed==true && record.UseTap && record.TapGuid==null &&
+        record.PnpInstanceId==null && !InterfaceConflict(record) && Find(record)==null &&
+        !HasSessionAliasRegistration(record) && MatchesBaseline(record.Before,Capture(peer));
+
+    private static bool IsExactOrphanRegistration(TunRecovery record,IPAddress peer)
+    {
+        if(record.CoreExitConfirmed!=true || !SessionInstance(record,record.PnpInstanceId) ||
+            DeviceState(record.PnpInstanceId)!=PnpState.Absent || Find(record)!=null || InterfaceConflict(record))
+            return false;
+        var expected=ExpectedGuid(record);
+        var reg=Registration(expected);
+        var driver=DriverGuid(record.PnpInstanceId!);
+        return expected!=Guid.Empty && reg.Exists && reg.Alias==TunConfig.Adapter(record.Id) &&
+            string.Equals(reg.Pnp,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase) &&
+            (driver==null || driver==expected) && MatchesBaseline(record.Before,Capture(peer));
+    }
+
+    private static bool HasSessionAliasRegistration(TunRecovery record,Guid? allowedExactOrphan = null)
     {
         using var root=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}");
         if(root==null)return true;
         foreach(var sub in root.GetSubKeyNames())
         {
+            if(allowedExactOrphan is Guid allowed && Guid.TryParse(sub,out var candidate) && candidate==allowed)continue;
             using var key=root.OpenSubKey(sub+@"\Connection");
             if(key?.GetValue("Name") is string alias && alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase))
                 return true;
