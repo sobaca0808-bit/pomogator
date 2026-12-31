@@ -65,8 +65,8 @@
                 </StackPanel>
               </Border>
               <Grid Width="172" Height="172" Margin="0,0,0,12" HorizontalAlignment="Center">
-                <Ellipse x:Name="Pulse" Margin="1" Stroke="#768EBACF" StrokeThickness="1.4" Opacity=".7"/>
-                <Ellipse Margin="10" Stroke="#546F96B7" StrokeThickness="1"/>
+                <Ellipse IsHitTestVisible="False" x:Name="Pulse" Margin="1" Stroke="#768EBACF" StrokeThickness="1.4" Opacity=".7"/>
+                <Ellipse IsHitTestVisible="False" Margin="10" Stroke="#546F96B7" StrokeThickness="1"/>
                 <Button x:Name="Connect" Click="ConnectClick" Margin="20" Padding="0" BorderThickness="2">
                   <Button.Template>
                     <ControlTemplate TargetType="Button">
@@ -77,7 +77,7 @@
                             <GradientStop Color="#14263D" Offset="1"/>
                           </RadialGradientBrush>
                         </Border.Background>
-                        <Path Width="48" Height="48" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#D7F4FB"
+                        <Path IsHitTestVisible="False" Width="48" Height="48" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#D7F4FB"
                               StrokeThickness="3.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M18,3 L18,17 M10,8 A13,13 0 1 0 26,8"/>
                       </Border>
                       <ControlTemplate.Triggers>
@@ -147,4 +147,5 @@
     </ScrollViewer>
   </Grid>
 </Window>
+
 
