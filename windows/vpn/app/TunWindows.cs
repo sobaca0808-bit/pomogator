@@ -381,39 +381,73 @@ internal static class TunWindows
 
     // Startup inspection is deliberately separate from active-session cleanup.
     // Unknown never authorizes a deletion or removal of the recovery record.
-    internal static async Task<StaleTunState> InspectStale(TunRecovery record)
+    internal static async Task<StaleTunState> InspectStale(TunRecovery record, Action<string>? diagnostic = null)
     {
+        StaleTunState Refuse(string code) { diagnostic?.Invoke(code); return StaleTunState.Unknown; }
         try
         {
             if(record.Id==Guid.Empty || record.Before==null ||
                 !IPAddress.TryParse(record.Peer,out var peer) || peer.AddressFamily!=AddressFamily.InterNetwork ||
                 record.InstalledDns!=TunConfig.Resolver ||
                 record.InstalledRoutes!=null && !record.InstalledRoutes.SequenceEqual(TunConfig.Routes(peer)))
-                return StaleTunState.Unknown;
+                return Refuse("record-plan-invalid");
             var expected=ExpectedGuid(record);
-            if(InterfaceConflict(record))return StaleTunState.Unknown;
+            if(InterfaceConflict(record))return Refuse("session-interface-conflict");
             var identity=SessionInstance(record,record.PnpInstanceId) && expected!=Guid.Empty && record.DeviceLaunchAttempted;
             bool absent;
+            Guid? reusedBy=null;
             if(identity)
             {
                 var state=DeviceState(record.PnpInstanceId);
                 if(state==PnpState.Present || state==PnpState.Phantom)
-                    return CurrentOwnership(record) && (Find(record)==null || state==PnpState.Present)
-                        ? StaleTunState.OwnedResidual : StaleTunState.Unknown;
-                absent=state==PnpState.Absent && Find(record)==null && !Registration(expected).Exists;
+                {
+                    if(CurrentOwnership(record) && (Find(record)==null || state==PnpState.Present))
+                        return StaleTunState.OwnedResidual;
+                    // ROOT\NET identifiers may be reused after a prior removal.
+                    // A different, currently registered GUID plus alias and PnP
+                    // binding proves this is a foreign device; never remove it.
+                    // All original-session absence and route checks still follow.
+                    var foreign=DriverGuid(record.PnpInstanceId!);
+                    if(record.CoreExitConfirmed!=true || state!=PnpState.Present || foreign is not Guid other || other==Guid.Empty || other==expected ||
+                        Find(record)!=null || Registration(expected).Exists)
+                        return Refuse("pnp-identity-unconfirmed");
+                    var binding=Registration(other);
+                    if(!binding.Exists || string.IsNullOrEmpty(binding.Alias) ||
+                        binding.Alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(binding.Pnp,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase))
+                        return Refuse("pnp-reuse-unconfirmed");
+                    absent=true;
+                    reusedBy=other;
+                }
+                else
+                {
+                    if(state!=PnpState.Absent)return Refuse("pnp-state-unconfirmed");
+                    absent=Find(record)==null && !Registration(expected).Exists;
+                }
             }
             else if(record.PnpInstanceId!=null || record.TapGuid!=null)
-                return StaleTunState.Unknown;
+                return Refuse("saved-device-identity-invalid");
             else if(!record.DeviceLaunchAttempted)
                 absent=Find(record)==null && (expected==Guid.Empty || !Registration(expected).Exists);
             else if(record.UseTap)
                 absent=LegacyNoTapDevice(record); // no exact ID: any potential TAP is ambiguity
-            else return StaleTunState.Unknown;
-            if(!absent || HasSessionAliasRegistration(record))return StaleTunState.Unknown;
-            if(!await NoSessionRouteOrAddress(record,peer))return StaleTunState.Unknown;
+            else return Refuse("legacy-wintun-identity-missing");
+            if(!absent)return Refuse("original-device-absence-unconfirmed");
+            if(HasSessionAliasRegistration(record))return Refuse("session-alias-registration-present");
+            if(!await NoSessionRouteOrAddress(record,peer,diagnostic))return StaleTunState.Unknown;
+            if(reusedBy is Guid foreignGuid)
+            {
+                var current=Registration(foreignGuid);
+                if(DeviceState(record.PnpInstanceId)!=PnpState.Present || DriverGuid(record.PnpInstanceId!)!=foreignGuid ||
+                    !current.Exists || !string.Equals(current.Pnp,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrEmpty(current.Alias) || current.Alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
+                    Find(record)!=null || InterfaceConflict(record) || Registration(expected).Exists || HasSessionAliasRegistration(record) ||
+                    !MatchesBaseline(record.Before,Capture(peer)))return Refuse("pnp-reuse-baseline-unconfirmed");
+                diagnostic?.Invoke("pnp-reused-by-foreign-device");
+            }
             return StaleTunState.AlreadyClean;
         }
-        catch(Exception){return StaleTunState.Unknown;}
+        catch(Exception){return Refuse("windows-inspection-failed");}
     }
 
     private static bool HasSessionAliasRegistration(TunRecovery record)
@@ -432,19 +466,22 @@ internal static class TunWindows
     // No interface or DNS settings are changed here. A DNS address on a foreign
     // interface is not evidence of our ownership. Route rows that resemble
     // session residue are a reason to retain the record, never to delete a row.
-    private static async Task<bool> NoSessionRouteOrAddress(TunRecovery record,IPAddress peer)
+    private static async Task<bool> NoSessionRouteOrAddress(TunRecovery record,IPAddress peer,Action<string>? diagnostic = null)
     {
         var prefix=IPNetwork.Parse("198.18.240.0/30");
         if(NetworkInterface.GetAllNetworkInterfaces().Any(a=>
             a.Name.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
             a.GetIPProperties().UnicastAddresses.Any(u=>u.Address.AddressFamily==AddressFamily.InterNetwork && prefix.Contains(u.Address))))
-            return false;
+        { diagnostic?.Invoke("session-address-present"); return false; }
         // An absent exact device/GUID has no live DNS binding. Also check both
         // route stores, not only the current best route or the old PPPoE baseline.
         var result=await PowerShellWithTimeout(20,"$ErrorActionPreference='Stop'; foreach($store in @('ActiveStore','PersistentStore')) { " +
             "try { $rows=@(Get-NetRoute -PolicyStore $store -ErrorAction Stop) } catch { if($store -ne 'PersistentStore' -or $_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound_PolicyStore(,|$)'){throw}; $rows=@() }; " +
             "'STORE|'+$store+'|'+$rows.Count; $rows | ForEach-Object { $_.DestinationPrefix+'|'+$_.NextHop+'|'+$_.RouteMetric+'|'+$_.InterfaceIndex } }");
-        return result?.Exit==0 && SessionRoutesAbsent(result.Value.Output,record.InstalledRoutes??TunConfig.Routes(peer));
+        if(result?.Exit!=0){diagnostic?.Invoke(result==null?"route-inspection-timeout":"route-inspection-command-failed");return false;}
+        var clean=SessionRoutesAbsent(result.Value.Output,record.InstalledRoutes??TunConfig.Routes(peer));
+        if(!clean)diagnostic?.Invoke("route-residue-or-incomplete-table");
+        return clean;
     }
 
     internal static bool SessionRoutesAbsent(string output,string[] planned)
