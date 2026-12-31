@@ -91,55 +91,7 @@ jobs:
           New-Item recovery-build/drivers -ItemType Directory -Force | Out-Null
           Copy-Item runtime-expanded/drivers/OpenVPN-2.7.10-I001-amd64.msi recovery-build/drivers/
           & ./recovery-build/UiTests.exe 2>&1 | Tee-Object delivery-report/tap-recovery-regression.txt
-          if($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -LiteralPath delivery-report/tap-recovery-regression.txt -Pattern '^RECOVERY_STAND_PASS
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File windows/vpn/stand/recovery015/Verify-Controls.ps1 -Exe runtime-expanded/PomogatorVpn.exe -Fixture fixture-build/UiTests.dll
-      - name: Actual Chrome download with Safe Browsing active; stop on warning
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNTIME_ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
-        run: |
-          $ErrorActionPreference='Stop'
-          $PSNativeCommandUseErrorActionPreference=$true
-          python -m pip install websocket-client==1.8.0
-          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
-      - name: Ordinary Explorer extraction of the identical Chrome artifact
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ResumeLaunch0415.ps1 -Mode Extract
-      - name: Verify ordinary shell launch via proven exact native confirmation control, version, export and exit
-        shell: pwsh
-        run: ./windows/vpn/stand/Delivery-ResumeLaunch0415.ps1 -Mode Launch
-      - name: Record unchanged protection and all new detections
-        if: always()
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $m=Get-MpComputerStatus;$p=Get-MpPreference
-          $m | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled | ConvertTo-Json | Tee-Object 'delivery-report/defender-final.json'
-          $p | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection | ConvertTo-Json -Depth 4 | Set-Content 'delivery-report/defender-preferences-final.json'
-          if(Test-Path 'delivery-report/protected-start.txt'){
-            if(!$m.AntivirusEnabled -or !$m.RealTimeProtectionEnabled -or !$m.OnAccessProtectionEnabled -or !$m.BehaviorMonitorEnabled -or !$m.IoavProtectionEnabled){throw 'Protection lost'}
-            $start=[DateTime]::Parse((Get-Content 'delivery-report/protected-start.txt' -Raw)).ToLocalTime()
-            $detections=@(Get-MpThreatDetection|Where-Object {$_.InitialDetectionTime -ge $start})
-            $detections|Select ThreatID,Resources,InitialDetectionTime,ActionSuccess,ThreatStatusID|ConvertTo-Json -Depth 4|Set-Content 'delivery-report/final-detections.json'
-            if($detections.Count){throw 'Detection after protected preflight'}
-            $before=Get-Content 'delivery-report/defender-preferences.json' -Raw | ConvertFrom-Json
-            $after=Get-Content 'delivery-report/defender-preferences-final.json' -Raw | ConvertFrom-Json
-            if(($before|ConvertTo-Json -Depth 5 -Compress) -ne ($after|ConvertTo-Json -Depth 5 -Compress)){throw 'Protection preferences changed'}
-          }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: experiment-016-acceptance-evidence
-          path: delivery-report/
-          if-no-files-found: warn
-          retention-days: 30
-
-)){throw 'TAP recovery regression failed'}
+          if($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -LiteralPath delivery-report/tap-recovery-regression.txt -Pattern '^RECOVERY_STAND_PASS$')){throw 'TAP recovery regression failed'}
       - name: Actual UI regression on exact scanned candidate
         shell: pwsh
         run: |
