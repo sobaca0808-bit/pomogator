@@ -10,7 +10,17 @@ function Wait-Until($check,[string]$message){
   do { $r=&$check; if($r){return $r}; Start-Sleep -Milliseconds 500 }while((Get-Date) -lt $deadline)
   throw $message
 }
-function Invoke-Control($el){if(!$el -or !$el.Current.IsEnabled){throw 'Control disabled or missing'};$el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()}
+function Invoke-Control($el){
+  if(!$el -or !$el.Current.IsEnabled){throw 'Control disabled or missing'}
+  $point=$el.GetClickablePoint()
+  $hit=$AE::FromPoint($point)
+  $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+  $matched=$false
+  while($hit){if($AE::Compare($el,$hit)){$matched=$true;break};$hit=$walker.GetParent($hit)}
+  if(!$matched){throw "Physical target obscured: $($el.Current.AutomationId)"}
+  if(![TunConfirmationWindows]::MouseClick($proc.MainWindowHandle,[uint32]$proc.Id,[int]$point.X,[int]$point.Y)){throw "Physical mouse click failed: $($el.Current.AutomationId)"}
+  Write-Host "PHYSICAL_MOUSE $($el.Current.AutomationId) at $($point.X),$($point.Y)"
+}
 $root=Join-Path $env:LOCALAPPDATA 'PomogatorVpn'
 $record=Join-Path $root 'tun-recovery.dpapi'
 $profile=Join-Path $root 'profiles.dpapi'
@@ -19,7 +29,10 @@ $exe=(Resolve-Path $Exe).Path
 function Seed([string]$mode){& dotnet $fixture $mode;if($LASTEXITCODE -ne 0){throw 'Fixture failed'}}
 function Launch {
   $script:proc=Start-Process $exe -WorkingDirectory (Split-Path $exe) -PassThru
-  Wait-Until {$proc.Refresh();if($proc.HasExited){throw 'Application exited'};$hwnd=$proc.MainWindowHandle;if($hwnd -ne [IntPtr]::Zero){try{return $AE::FromHandle($hwnd)}catch [System.ArgumentException]{}}} 'No main window'
+  $w=Wait-Until {$proc.Refresh();if($proc.HasExited){throw 'Application exited'};$hwnd=$proc.MainWindowHandle;if($hwnd -ne [IntPtr]::Zero){try{return $AE::FromHandle($hwnd)}catch [System.ArgumentException]{}}} 'No main window'
+  [TunConfirmationWindows]::ShowWindow($proc.MainWindowHandle,3) | Out-Null
+  Start-Sleep -Milliseconds 500
+  return $w
 }
 Add-Type @'
 using System;
@@ -37,6 +50,26 @@ public static class TunConfirmationWindows {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr wp,IntPtr lp,uint flags,uint ms,out IntPtr result);
+    [StructLayout(LayoutKind.Sequential)] private struct POINT {public int X,Y;}
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    public static bool MouseClick(IntPtr main,uint expected,int x,int y) {
+        SetForegroundWindow(main);
+        System.Threading.Thread.Sleep(150);
+        uint pid;
+        GetWindowThreadProcessId(GetForegroundWindow(),out pid);
+        if(pid!=expected)return false;
+        GetWindowThreadProcessId(WindowFromPoint(new POINT{X=x,Y=y}),out pid);
+        if(pid!=expected || !SetCursorPos(x,y))return false;
+        mouse_event(2,0,0,0,UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(4,0,0,0,UIntPtr.Zero);
+        return true;
+    }
     public static bool Click(IntPtr h){IntPtr result;return IsWindowEnabled(h) && SendMessageTimeout(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
     public static string Text(IntPtr h){var s=new StringBuilder(4096);GetWindowText(h,s,s.Capacity);return s.ToString();}
     public static string Class(IntPtr h){var s=new StringBuilder(256);GetClassName(h,s,s.Capacity);return s.ToString();}
@@ -55,14 +88,16 @@ function Close-App {
 }
 function Select-Mode($main,[string]$id){
   $radio=Wait-Until {$r=ById $main $id;if($r -and $r.Current.IsEnabled){$r}} "Mode unavailable: $id"
-  $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Invoke-Control $radio
+  Start-Sleep -Milliseconds 300
   if(!$radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw "Mode did not select: $id"}
 }
 function Select-Profile($main,[int]$index){
   $list=ById $main 'Servers'
   $items=$list.FindAll($desc,[System.Windows.Automation.PropertyCondition]::new($AE::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem))
   if($items.Count -ne 2){throw 'Two fixture profiles expected'}
-  $items[$index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Invoke-Control $items[$index]
+  Start-Sleep -Milliseconds 300
 }
 function Journal($main){
   $p=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Результаты проверок и журнал'))
@@ -129,7 +164,13 @@ try {
   Wait-Label $main 'Подключиться' | Out-Null
   if((Get-FileHash $record).Hash -ne $unknown -or (Test-Path (Join-Path $root 'proxy-recovery.dpapi'))){throw 'Local session mutated recovery files'}
   Write-Host 'PASS first synthetic VLESS profile local proxy actual HTTPS and stop, TUN record unchanged'
-  Select-Mode $main 'SystemMode'
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Отключиться' | Out-Null
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Подключиться' | Out-Null
+  if((Get-FileHash $record).Hash -ne $unknown){throw 'Local reconnect changed TUN record'}
+  Write-Host 'PASS local physical reconnect and disconnect'
+  Select-Mode $main 'SystemMode' 
   Invoke-Control (Button $main)
   Confirm-Mode 'Включить системный прокси после проверки VLESS?' 6 '^(?:&?Yes|&?Да)$'
   Wait-Label $main 'Отключиться' | Out-Null
@@ -142,6 +183,13 @@ try {
   $j | Set-Content delivery-report/mode-system.txt -Encoding UTF8
   if((Get-FileHash $record).Hash -ne $unknown -or (Test-Path (Join-Path $root 'proxy-recovery.dpapi'))){throw 'System session recovery files changed unexpectedly'}
   Write-Host 'PASS actual system proxy HTTPS and restoration; unrelated TUN record retained'
+  Invoke-Control (Button $main)
+  Confirm-Mode 'Включить системный прокси после проверки VLESS?' 6 '^(?:&?Yes|&?Да)$'
+  Wait-Label $main 'Отключиться' | Out-Null
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Подключиться' | Out-Null
+  if((Get-FileHash $record).Hash -ne $unknown -or (Test-Path (Join-Path $root 'proxy-recovery.dpapi'))){throw 'System repeat recovery failed'}
+  Write-Host 'PASS system physical reconnect and disconnect'
   Close-App
   Seed clean
   $clean=(Get-FileHash $record).Hash
@@ -156,6 +204,9 @@ try {
   $archives=@(Get-ChildItem "$record.restored-*")
   if(!($archives|Where-Object {(Get-FileHash $_.FullName).Hash -eq $clean})){throw 'Original archive not retained'}
   if((Get-FileHash $profile).Hash -ne $profiles){throw 'Profile data changed'}
+  Invoke-Control (Button $main)
+  Confirm-Mode 'Запустить TUN с правами администратора?' 7 '^(?:&?No|&?Нет)$'
+  Write-Host 'PASS repeat TUN physical click reaches confirmation'
   (Journal $main) | Set-Content delivery-report/mode-tun-clean.txt -Encoding UTF8
   Close-App
   Write-Host 'PASS clean TUN record automatically archived in same Connect action, normal confirmation reached and declined'
@@ -165,3 +216,4 @@ try {
 } finally {
   if(!$server.HasExited){Stop-Process -Id $server.Id; $server.WaitForExit(10000) | Out-Null}
 }
+
