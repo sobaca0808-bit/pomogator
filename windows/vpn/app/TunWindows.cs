@@ -409,7 +409,7 @@ internal static class TunWindows
                     // binding proves this is a foreign device; never remove it.
                     // All original-session absence and route checks still follow.
                     var foreign=DriverGuid(record.PnpInstanceId!);
-                    if(record.CoreExitConfirmed!=true || state!=PnpState.Present || foreign is not Guid other || other==Guid.Empty || other==expected ||
+                    if(!PriorCoreStopped(record) || state!=PnpState.Present || foreign is not Guid other || other==Guid.Empty || other==expected ||
                         Find(record)!=null || Registration(expected).Exists)
                         return Refuse("pnp-identity-unconfirmed");
                     var binding=Registration(other);
@@ -458,7 +458,7 @@ internal static class TunWindows
             if(reusedBy is Guid foreignGuid)
             {
                 var current=Registration(foreignGuid);
-                if(DeviceState(record.PnpInstanceId)!=PnpState.Present || DriverGuid(record.PnpInstanceId!)!=foreignGuid ||
+                if(!PriorCoreStopped(record) || DeviceState(record.PnpInstanceId)!=PnpState.Present || DriverGuid(record.PnpInstanceId!)!=foreignGuid ||
                     !current.Exists || !string.Equals(current.Pnp,record.PnpInstanceId,StringComparison.OrdinalIgnoreCase) ||
                     string.IsNullOrEmpty(current.Alias) || current.Alias.Equals(TunConfig.Adapter(record.Id),StringComparison.OrdinalIgnoreCase) ||
                     Find(record)!=null || InterfaceConflict(record) || Registration(expected).Exists || HasSessionAliasRegistration(record) ||
@@ -470,14 +470,27 @@ internal static class TunWindows
         catch(Exception){return Refuse("windows-inspection-failed");}
     }
 
+    // 0.4.13 records do not have CoreExitConfirmed at all. On startup,
+    // a fresh absence check is safe only when no production core is running.
+    // Review holds the app instance lock and rejects any other helper.
+    // Explicit failure is never overridden.
+    private static bool PriorCoreStopped(TunRecovery record)
+    {
+        if(record.CoreExitConfirmed==false)return false;
+        foreach(var name in new[]{"xray","xray-tun"})
+            foreach(var process in Process.GetProcessesByName(name))
+                using(process) { if(!process.HasExited)return false; }
+        return true;
+    }
+
     private static bool LegacyNetworkClean(TunRecovery record,IPAddress peer) =>
-        record.CoreExitConfirmed==true && record.UseTap && record.TapGuid==null &&
+        PriorCoreStopped(record) && record.UseTap && record.TapGuid==null &&
         record.PnpInstanceId==null && !InterfaceConflict(record) && Find(record)==null &&
         !HasSessionAliasRegistration(record) && MatchesBaseline(record.Before,Capture(peer));
 
     private static bool IsExactOrphanRegistration(TunRecovery record,IPAddress peer)
     {
-        if(record.CoreExitConfirmed!=true || !SessionInstance(record,record.PnpInstanceId) ||
+        if(!PriorCoreStopped(record) || !SessionInstance(record,record.PnpInstanceId) ||
             DeviceState(record.PnpInstanceId)!=PnpState.Absent || Find(record)!=null || InterfaceConflict(record))
             return false;
         var expected=ExpectedGuid(record);
