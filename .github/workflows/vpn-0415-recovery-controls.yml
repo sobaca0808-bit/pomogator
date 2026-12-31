@@ -1,4 +1,4 @@
-﻿name: 0.4.15 experiment 015 UI acceptance test exact ZIP acceptance
+﻿name: 0.4.15 experiment 015 native dialog and exact ZIP acceptance
 on:
   push:
     branches: [test/0415-recovery-controls]
