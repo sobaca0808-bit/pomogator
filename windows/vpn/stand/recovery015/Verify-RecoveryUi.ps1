@@ -11,9 +11,9 @@ $desc=[System.Windows.Automation.TreeScope]::Descendants
 function ByName([string]$name){return [System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,$name)}
 function ById([string]$id){return [System.Windows.Automation.PropertyCondition]::new($AE::AutomationIdProperty,$id)}
 if(!$main.Current.IsEnabled){throw 'Main window not enabled; possible unexpected modal'}
-if($main.Current.Name -notmatch '^ПОМОГАТОР VPN 0\.4\.15.*TAP / Wintun'){throw 'Title version mismatch'}
-$label=$main.FindFirst($desc,(ByName 'Версия 0.4.15'))
-if(!$label){throw 'Version label 0.4.15 not found'}
+if($main.Current.Name -notmatch '^ПОМОГАТОР VPN 0\.4\.16.*TAP / Wintun'){throw 'Title version mismatch'}
+$label=$main.FindFirst($desc,(ByName 'Версия 0.4.16'))
+if(!$label){throw 'Version label 0.4.16 not found'}
 Write-Host "VERSION_UI title=$($main.Current.Name) label=$($label.Current.Name)"
 $panel=$main.FindFirst($desc,(ByName 'Результаты проверок и журнал'))
 if(!$panel){throw 'Diagnostics panel unavailable'}
@@ -23,8 +23,8 @@ Start-Sleep -Seconds 1
 $log=$main.FindFirst($desc,(ByName 'Журнал событий'))
 if(!$log){throw 'Journal unavailable'}
 $logPattern=$log.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-if($logPattern.Current.Value -notmatch '(?m)ПОМОГАТОР VPN 0\.4\.15\s*$'){throw 'Journal version mismatch'}
-Write-Host 'VERSION_JOURNAL PASS 0.4.15'
+if($logPattern.Current.Value -notmatch '(?m)ПОМОГАТОР VPN 0\.4\.16\s*$'){throw 'Journal version mismatch'}
+Write-Host 'VERSION_JOURNAL PASS 0.4.16'
 [IO.File]::WriteAllText($JournalPath,$logPattern.Current.Value,[Text.Encoding]::UTF8)
 if($StartupOnly){return}
 $button=$main.FindFirst($desc,(ByName 'Экспорт отчёта'))
@@ -98,6 +98,6 @@ $deadline=(Get-Date).AddSeconds(10)
 while(!(Test-Path -LiteralPath $ReportPath) -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 500}
 if(!(Test-Path -LiteralPath $ReportPath)){throw 'Report not written'}
 $header=Get-Content -LiteralPath $ReportPath -TotalCount 1
-if($header -ne 'ПОМОГАТОР VPN 0.4.15'){throw "Export header mismatch: $header"}
+if($header -ne 'ПОМОГАТОР VPN 0.4.16'){throw "Export header mismatch: $header"}
 Write-Host "VERSION_EXPORT PASS $header"
 
