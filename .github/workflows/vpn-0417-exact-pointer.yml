@@ -133,3 +133,5 @@ jobs:
           retention-days: 30
 
 
+
+# Restore scroll viewport after journal expansion before physical input.
