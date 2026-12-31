@@ -99,6 +99,16 @@ try
     original=Hash(path);
     Check((await StaleTunRecovery.ReviewCompletedSession(path,late)).State==StaleTunState.Unknown &&
           Hash(path).SequenceEqual(original) && TunWindows.Find(foreign)!=null,"completed-stop-swapped-id-refused");
+    // The original GUID is gone; a foreign device is bound to the saved PnP ID.
+    // With confirmed prior engine exit and exact clean baseline, archive only
+    // the old record. The foreign device must remain untouched.
+    var reused=late with {PnpInstanceId=foreign.PnpInstanceId};
+    LocalData.Save(path,reused);
+    original=Hash(path);
+    var reusedReview=await StaleTunRecovery.Review(path,true);
+    Check(reusedReview.State==StaleTunState.AlreadyClean && reusedReview.ArchivePath!=null &&
+        Hash(reusedReview.ArchivePath).SequenceEqual(original) && TunWindows.Find(foreign)!=null,
+        "foreign-pnp-reuse-preserved-and-old-record-archived");
     var phase=new ConnectionState();
     phase.Begin();
     foreach(var check in Enum.GetValues<Pomogator.Vpn.Check>())phase.Record(check,CheckResult.Passed);
@@ -134,9 +144,7 @@ try
     Check(Hash(profiles).SequenceEqual(profileHash),"profile-file-unchanged");
     // Prepare actual application startup only on this new CI user profile.
     Check(!File.Exists(LocalData.TunRecovery) && !File.Exists(LocalData.Profiles),"fresh-ui-user-data");
-    Directory.CreateDirectory(Path.GetDirectoryName(LocalData.TunRecovery)!);
-    LocalData.Save(LocalData.TunRecovery,oldBaseline);
-    Console.WriteLine("UI_STALE_PREPARED");
+    Console.WriteLine("UI_DATA_UNTOUCHED");
 }
 finally
 {
