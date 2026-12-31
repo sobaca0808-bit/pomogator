@@ -64,7 +64,19 @@ try
     // Simulate legacy unknown record while an unrelated TAP really exists.
     LocalData.Save(path,seed with {DeviceLaunchAttempted=true});
     var legacyHash=Hash(path);
-    Check((await StaleTunRecovery.Review(path,true)).State==StaleTunState.Unknown && Hash(path).SequenceEqual(legacyHash),"ambiguous-legacy-preserved");
+    Check((await StaleTunRecovery.Review(path,true)).Code=="original-device-absence-unconfirmed" && Hash(path).SequenceEqual(legacyHash),"ambiguous-legacy-preserved");
+    // Reproduce the exact legacy absence error with real unrelated TAPs.
+    var legacyClean=seed with {DeviceLaunchAttempted=true,CoreExitConfirmed=true};
+    LocalData.Save(path,legacyClean);
+    original=Hash(path);
+    var legacyReview=await StaleTunRecovery.Review(path,true);
+    Check(legacyReview.State==StaleTunState.AlreadyClean && legacyReview.ArchivePath!=null &&
+        Hash(legacyReview.ArchivePath).SequenceEqual(original) && TunWindows.Find(foreign)!=null &&
+        TunWindows.Find(own)!=null,"legacy-confirmed-clean-foreign-tap-preserved");
+    LocalData.Save(path,legacyClean with {Before=legacyClean.Before with {Dns=new[]{"192.0.2.222"}}});
+    original=Hash(path);
+    Check((await StaleTunRecovery.Review(path,true)).State==StaleTunState.Unknown &&
+        Hash(path).SequenceEqual(original),"legacy-altered-baseline-retained");
     // Wrong ID must not permit recovery or be silently archived.
     var wrong=own with {PnpInstanceId=foreign.PnpInstanceId};
     LocalData.Save(path,wrong);
@@ -76,6 +88,31 @@ try
     // Regression: the exact session has just disappeared, but the helper
     // recorded a transient failure. Fresh read-only proof must archive it.
     var late=own with {CleanupFailure="device-still-present",CoreExitConfirmed=true};
+    // Simulate an exact residual Connection registration after real PnP removal.
+    // The test owns this GUID and creates only its former registry key.
+    var orphanKey=@"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\"+own.TapGuid!.Value.ToString("B");
+    using(var existing=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(orphanKey))
+        Check(existing==null,"removed-test-device-registration-absent");
+    try
+    {
+        using(var reg=Microsoft.Win32.Registry.LocalMachine.CreateSubKey(orphanKey+@"\Connection"))
+        {
+            reg.SetValue("Name",TunConfig.Adapter(own.Id));
+            reg.SetValue("PnpInstanceID",own.PnpInstanceId!);
+        }
+        LocalData.Save(path,late);
+        original=Hash(path);
+        var orphan=await StaleTunRecovery.Review(path,true);
+        using(var reg=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(orphanKey+@"\Connection"))
+            Check(orphan.State==StaleTunState.AlreadyClean && orphan.ArchivePath!=null &&
+                Hash(orphan.ArchivePath).SequenceEqual(original) && reg!=null &&
+                TunWindows.Find(foreign)!=null,"exact-orphan-record-archived-registry-and-foreign-unchanged");
+        LocalData.Save(path,late with {CoreExitConfirmed=false});
+        original=Hash(path);
+        Check((await StaleTunRecovery.Review(path,true)).State==StaleTunState.Unknown &&
+            Hash(path).SequenceEqual(original),"orphan-without-core-exit-retained");
+    }
+    finally {Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(orphanKey,false);}
     LocalData.Save(path,late);
     original=Hash(path);
     var final=await StaleTunRecovery.ReviewCompletedSession(path,late);
@@ -154,4 +191,5 @@ finally
     Directory.Delete(root,true);
 }
 Console.WriteLine("RECOVERY_STAND_PASS");
+
 
