@@ -21,43 +21,6 @@ function Launch {
   $script:proc=Start-Process $exe -WorkingDirectory (Split-Path $exe) -PassThru
   Wait-Until {$proc.Refresh();if($proc.HasExited){throw 'Application exited'};$hwnd=$proc.MainWindowHandle;if($hwnd -ne [IntPtr]::Zero){try{return $AE::FromHandle($hwnd)}catch [System.ArgumentException]{}}} 'No main window'
 }
-function Close-App {
-  if(!$proc.CloseMainWindow()){throw 'Close rejected'}
-  if(!$proc.WaitForExit(15000)){throw 'App did not close normally'}
-  if(@(Get-Process xray,xray-tun -ErrorAction SilentlyContinue).Count){throw 'Unexpected engine launch'}
-}
-function Select-Tun($main){
-  Invoke-Control (ById $main 'SettingsToggle')
-  $radio=Wait-Until {$r=ById $main 'TunMode';if($r -and $r.Current.IsEnabled){$r}} 'TUN unavailable'
-  $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-  if(!$radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw 'TUN did not select'}
-}
-Seed unknown
-$unknown=(Get-FileHash $record).Hash
-$profiles=(Get-FileHash $profile).Hash
-$main=Launch
-$button=Wait-Until {$b=ById $main 'Connect';if($b -and $b.Current.IsEnabled -and $b.Current.Name -eq 'Проверить восстановление TUN'){$b}} 'Recovery action not enabled'
-Select-Tun $main
-Invoke-Control $button
-Start-Sleep -Seconds 2
-$panel=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Результаты проверок и журнал'))
-$panel.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-$journal=Wait-Until {$j=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Журнал событий'));if($j){$v=$j.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value;if($v -match 'RECOVERY_BUTTON' -and ([regex]::Matches($v,'TUN_RECOVERY UNKNOWN')).Count -ge 2){$v}}} 'Recovery click did not perform a check'
-$journal | Set-Content delivery-report/recovery-ui-unknown.txt -Encoding UTF8
-if((Get-FileHash $record).Hash -ne $unknown){throw 'Unknown record modified'}
-Close-App
-Write-Host 'PASS actual UI unknown record: TUN selected; recovery click checked; record retained; no VPN'
-Seed clean
-$clean=(Get-FileHash $record).Hash
-$main=Launch
-$button=Wait-Until {$b=ById $main 'Connect';if($b -and $b.Current.IsEnabled -and $b.Current.Name -eq 'Подключиться' -and !(Test-Path $record)){$b}} 'Clean record did not unblock normal connection'
-$archives=@(Get-ChildItem "$record.restored-*")
-if(!($archives|Where-Object {(Get-FileHash $_.FullName).Hash -eq $clean})){throw 'Original archive not retained'}
-Select-Tun $main
-Invoke-Control $button
-# WPF MessageBox is a native owned HWND: UIA RootElement.Children can omit it.
-# Enumerate only windows owned by our verified process, and require the exact TUN
-# text and native No button before declining. Never handle a security prompt.
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -74,7 +37,7 @@ public static class TunConfirmationWindows {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr wp,IntPtr lp,uint flags,uint ms,out IntPtr result);
-    public static bool Decline(IntPtr h){IntPtr result;return IsWindowEnabled(h) && SendMessageTimeout(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
+    public static bool Click(IntPtr h){IntPtr result;return IsWindowEnabled(h) && SendMessageTimeout(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
     public static string Text(IntPtr h){var s=new StringBuilder(4096);GetWindowText(h,s,s.Capacity);return s.ToString();}
     public static string Class(IntPtr h){var s=new StringBuilder(256);GetClassName(h,s,s.Capacity);return s.ToString();}
     public static IntPtr[] Windows(uint pid){
@@ -85,35 +48,120 @@ public static class TunConfirmationWindows {
     }
 }
 '@
-try {
+function Close-App {
+  if(!$proc.CloseMainWindow()){throw 'Close rejected'}
+  if(!$proc.WaitForExit(20000)){throw 'App did not close normally'}
+  if(@(Get-Process xray,xray-tun -ErrorAction SilentlyContinue | Where-Object {$_.Id -ne $server.Id}).Count){throw 'Unexpected client engine remains'}
+}
+function Select-Mode($main,[string]$id){
+  $radio=Wait-Until {$r=ById $main $id;if($r -and $r.Current.IsEnabled){$r}} "Mode unavailable: $id"
+  $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  if(!$radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw "Mode did not select: $id"}
+}
+function Select-Profile($main,[int]$index){
+  $list=ById $main 'Servers'
+  $items=$list.FindAll($desc,[System.Windows.Automation.PropertyCondition]::new($AE::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem))
+  if($items.Count -ne 2){throw 'Two fixture profiles expected'}
+  $items[$index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+}
+function Journal($main){
+  $p=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Результаты проверок и журнал'))
+  if($p){$p.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()}
+  $j=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Журнал событий'))
+  if($j){return $j.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
+  return ''
+}
+function Button($main){
+  Wait-Until {$b=ById $main 'Connect';if($b -and $b.Current.IsEnabled){$b}} 'Connect button disabled'
+}
+function Wait-Label($main,[string]$label){
+  Wait-Until {$b=ById $main 'Connect';if($b -and $b.Current.IsEnabled -and $b.Current.Name -eq $label){$b}} "Expected Connect label: $label"
+}
+function Confirm-Mode([string]$text,[int]$id,[string]$buttonText){
   $dialog=Wait-Until {
-    $proc.Refresh()
-    if($proc.HasExited){throw 'Application exited before TUN confirmation'}
     foreach($h in [TunConfirmationWindows]::Windows([uint32]$proc.Id)){
       if([TunConfirmationWindows]::Class($h) -ne '#32770'){continue}
       $labels=[TunConfirmationWindows]::Children($h)
-      if(@($labels | Where-Object {$_ -like 'Запустить TUN с правами администратора?*'}).Count -eq 1){return $h}
+      if(@($labels | Where-Object {$_.StartsWith($text)}).Count -eq 1){return $h}
       if($labels.Count){throw "Unexpected modal: $([TunConfirmationWindows]::Text($h))"}
     }
-  } 'Normal TUN connection did not reach expected confirmation'
-  $noHandle=[TunConfirmationWindows]::GetDlgItem($dialog,7)
-  if($noHandle -eq [IntPtr]::Zero -or [TunConfirmationWindows]::Class($noHandle) -ne 'Button' -or [TunConfirmationWindows]::Text($noHandle) -notmatch '^(?:&?No|&?Нет)$'){throw 'Verified No button missing'}
-  if(![TunConfirmationWindows]::Decline($noHandle)){throw 'Native No click failed'}
-  Wait-Until {if([TunConfirmationWindows]::Windows([uint32]$proc.Id) -notcontains $dialog){$true}} 'TUN confirmation did not close' | Out-Null
-} catch {
-  foreach($h in [TunConfirmationWindows]::Windows([uint32]$proc.Id)){
-    Write-Host "APP_WINDOW handle=$h class=$([TunConfirmationWindows]::Class($h)) title=$([TunConfirmationWindows]::Text($h))"
-    [TunConfirmationWindows]::Children($h) | ForEach-Object {Write-Host "CHILD $_"}
-  }
-  if($main.Current.IsEnabled){
-    $panel=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Результаты проверок и журнал'))
-    if($panel){$panel.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()}
-    $j=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Журнал событий'))
-    if($j){$j.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value | Set-Content delivery-report/recovery-ui-clean-failure.txt -Encoding UTF8}
-  }
-  throw
+  } "Expected confirmation: $text"
+  $handle=[TunConfirmationWindows]::GetDlgItem($dialog,$id)
+  if($handle -eq [IntPtr]::Zero -or [TunConfirmationWindows]::Class($handle) -ne 'Button' -or [TunConfirmationWindows]::Text($handle) -notmatch $buttonText){throw 'Verified confirmation button missing'}
+  if(![TunConfirmationWindows]::Click($handle)){throw 'Native confirmation click failed'}
+  Wait-Until {if([TunConfirmationWindows]::Windows([uint32]$proc.Id) -notcontains $dialog){$true}} 'Confirmation did not close' | Out-Null
 }
-Start-Sleep -Seconds 1
-if((Get-FileHash $profile).Hash -ne $profiles -or (Test-Path $record)){throw 'Unexpected user data mutation'}
-Close-App
-Write-Host 'PASS actual UI clean record: archive retained, TUN selected, connect opened confirmation, declined; no network changes'
+if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable runner only'}
+# Two explicit synthetic profiles: one real local VLESS server and one unbound port.
+# The good server forwards normally; it does not simulate or intercept HTTPS.
+$cfg=Join-Path (Get-Location) 'fixture-vless-server.json'
+@{log=@{loglevel='warning'};inbounds=@(@{listen='127.0.0.1';port=43185;protocol='vless';settings=@{clients=@(@{id='11111111-2222-4333-8444-555555555555'});decryption='none'}});outbounds=@(@{protocol='freedom';settings=@{}})} | ConvertTo-Json -Depth 10 | ForEach-Object {[IO.File]::WriteAllText($cfg,$_,[Text.UTF8Encoding]::new($false))}
+$server=Start-Process (Join-Path (Split-Path $exe) 'xray.exe') -ArgumentList @('run','-config',$cfg) -PassThru -WindowStyle Hidden -RedirectStandardOutput delivery-report/fixture-server-out.txt -RedirectStandardError delivery-report/fixture-server-err.txt
+try {
+  Wait-Until { $server.Refresh();if($server.HasExited){throw 'Fixture server exited'};if(@(Get-NetTCPConnection -LocalPort 43185 -State Listen -ErrorAction SilentlyContinue | Where-Object {$_.OwningProcess -eq $server.Id}).Count -eq 1){$true} } 'Fixture server not listening' | Out-Null
+  if(@(Get-NetTCPConnection -LocalPort 43186 -State Listen -ErrorAction SilentlyContinue).Count){throw 'Negative fixture port in use'}
+  Seed unknown
+  $unknown=(Get-FileHash $record).Hash
+  $profiles=(Get-FileHash $profile).Hash
+  $main=Launch
+  $button=Wait-Label $main 'Подключиться'
+  Invoke-Control (ById $main 'SettingsToggle')
+  Select-Mode $main 'TunMode'
+  $diag=ById $main 'DiagnosticWindow';if($diag.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off){throw 'Diagnostic mode unexpectedly enabled by default'}
+  Invoke-Control $button
+  Wait-Until {$j=Journal $main;if($j -match 'MODE_RECOVERY_BLOCKED' -and $j -match 'TUN_RECOVERY UNKNOWN'){$j}} 'TUN did not retain unknown record' | Set-Content delivery-report/mode-tun-unknown.txt -Encoding UTF8
+  if((Get-FileHash $record).Hash -ne $unknown){throw 'Unknown record modified'}
+  if(@(Get-Process xray,xray-tun -ErrorAction SilentlyContinue | Where-Object {$_.Id -ne $server.Id}).Count){throw 'Unexpected TUN engine launch'}
+  Write-Host 'PASS TUN unknown record blocked, regular Connect button remains'
+  Select-Mode $main 'LocalMode'
+  Select-Profile $main 1
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Повторить попытку' | Out-Null
+  if((Journal $main) -notmatch 'MODE_RECOVERY_INDEPENDENT'){throw 'Local negative profile did not start its own check'}
+  Write-Host 'PASS second synthetic VLESS profile independently refused on closed port'
+  Select-Profile $main 0
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Отключиться' | Out-Null
+  $j=Journal $main
+  if($j -notmatch 'HTTPS через выбранный VLESS подтверждён'){throw 'Positive profile HTTPS not verified'}
+  $j | Set-Content delivery-report/mode-local.txt -Encoding UTF8
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Подключиться' | Out-Null
+  if((Get-FileHash $record).Hash -ne $unknown -or (Test-Path (Join-Path $root 'proxy-recovery.dpapi'))){throw 'Local session mutated recovery files'}
+  Write-Host 'PASS first synthetic VLESS profile local proxy actual HTTPS and stop, TUN record unchanged'
+  Select-Mode $main 'SystemMode'
+  Invoke-Control (Button $main)
+  Confirm-Mode 'Включить системный прокси после проверки VLESS?' 6 '^(?:&?Yes|&?Да)$'
+  Wait-Label $main 'Отключиться' | Out-Null
+  $j=Journal $main
+  if($j -notmatch 'Windows подтвердила адрес системного прокси' -or $j -notmatch 'WindowsProbe · HTTPS 200'){throw 'Independent system proxy HTTPS not verified'}
+  Invoke-Control (Button $main)
+  Wait-Label $main 'Подключиться' | Out-Null
+  $j=Journal $main
+  if($j -notmatch 'Исходный системный прокси восстановлен' -and $j -notmatch 'Системный прокси уже в исходном состоянии'){throw 'System proxy restoration not verified'}
+  $j | Set-Content delivery-report/mode-system.txt -Encoding UTF8
+  if((Get-FileHash $record).Hash -ne $unknown -or (Test-Path (Join-Path $root 'proxy-recovery.dpapi'))){throw 'System session recovery files changed unexpectedly'}
+  Write-Host 'PASS actual system proxy HTTPS and restoration; unrelated TUN record retained'
+  Close-App
+  Seed clean
+  $clean=(Get-FileHash $record).Hash
+  $main=Launch
+  $button=Wait-Label $main 'Подключиться'
+  if(!(Test-Path $record)){throw 'Startup unexpectedly archived record before user selected mode'}
+  Invoke-Control (ById $main 'SettingsToggle')
+  Select-Mode $main 'TunMode'
+  Invoke-Control $button
+  Confirm-Mode 'Запустить TUN с правами администратора?' 7 '^(?:&?No|&?Нет)$'
+  if(Test-Path $record){throw 'Clean TUN record not archived'}
+  $archives=@(Get-ChildItem "$record.restored-*")
+  if(!($archives|Where-Object {(Get-FileHash $_.FullName).Hash -eq $clean})){throw 'Original archive not retained'}
+  if((Get-FileHash $profile).Hash -ne $profiles){throw 'Profile data changed'}
+  (Journal $main) | Set-Content delivery-report/mode-tun-clean.txt -Encoding UTF8
+  Close-App
+  Write-Host 'PASS clean TUN record automatically archived in same Connect action, normal confirmation reached and declined'
+} catch {
+  if($main -and $main.Current.IsEnabled){(Journal $main) | Set-Content delivery-report/mode-failure.txt -Encoding UTF8}
+  throw
+} finally {
+  if(!$server.HasExited){Stop-Process -Id $server.Id; $server.WaitForExit(10000) | Out-Null}
+}
