@@ -12,14 +12,16 @@ function Wait-Until($check,[string]$message){
 }
 function Invoke-Control($el){
   if(!$el -or !$el.Current.IsEnabled){throw 'Control disabled or missing'}
+  $id=$el.Current.AutomationId
+  $targetRuntimeId=($el.GetRuntimeId() -join ',')
   $point=$el.GetClickablePoint()
   $hit=$AE::FromPoint($point)
   $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
   $matched=$false
-  while($hit){if($AE::Compare($el,$hit)){$matched=$true;break};$hit=$walker.GetParent($hit)}
+  while($hit){if((($hit.GetRuntimeId() -join ',') -eq $targetRuntimeId)){$matched=$true;break};$hit=$walker.GetParent($hit)}
   if(!$matched){throw "Physical target obscured: $($el.Current.AutomationId)"}
   if(![TunConfirmationWindows]::MouseClick($proc.MainWindowHandle,[uint32]$proc.Id,[int]$point.X,[int]$point.Y)){throw "Physical mouse click failed: $($el.Current.AutomationId)"}
-  Write-Host "PHYSICAL_MOUSE $($el.Current.AutomationId) at $($point.X),$($point.Y)"
+  Write-Host "PHYSICAL_MOUSE $id at $($point.X),$($point.Y)"
 }
 $root=Join-Path $env:LOCALAPPDATA 'PomogatorVpn'
 $record=Join-Path $root 'tun-recovery.dpapi'
@@ -70,7 +72,13 @@ public static class TunConfirmationWindows {
         mouse_event(4,0,0,0,UIntPtr.Zero);
         return true;
     }
-    public static bool Click(IntPtr h){IntPtr result;return IsWindowEnabled(h) && SendMessageTimeout(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
+    [StructLayout(LayoutKind.Sequential)] private struct RECT {public int Left,Top,Right,Bottom;}
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out RECT rect);
+    public static bool ClickDialog(IntPtr dialog,IntPtr h,uint pid){
+        RECT r;
+        return IsWindowEnabled(h) && GetWindowRect(h,out r) &&
+            MouseClick(dialog,pid,(r.Left+r.Right)/2,(r.Top+r.Bottom)/2);
+    }
     public static string Text(IntPtr h){var s=new StringBuilder(4096);GetWindowText(h,s,s.Capacity);return s.ToString();}
     public static string Class(IntPtr h){var s=new StringBuilder(256);GetClassName(h,s,s.Capacity);return s.ToString();}
     public static IntPtr[] Windows(uint pid){
@@ -117,13 +125,13 @@ function Confirm-Mode([string]$text,[int]$id,[string]$buttonText){
     foreach($h in [TunConfirmationWindows]::Windows([uint32]$proc.Id)){
       if([TunConfirmationWindows]::Class($h) -ne '#32770'){continue}
       $labels=[TunConfirmationWindows]::Children($h)
-      if(@($labels | Where-Object {$_.StartsWith($text)}).Count -eq 1){return $h}
+      if(@($labels | Where-Object {$_.Contains($text)}).Count -eq 1){return $h}
       if($labels.Count){throw "Unexpected modal: $([TunConfirmationWindows]::Text($h))"}
     }
   } "Expected confirmation: $text"
   $handle=[TunConfirmationWindows]::GetDlgItem($dialog,$id)
   if($handle -eq [IntPtr]::Zero -or [TunConfirmationWindows]::Class($handle) -ne 'Button' -or [TunConfirmationWindows]::Text($handle) -notmatch $buttonText){throw 'Verified confirmation button missing'}
-  if(![TunConfirmationWindows]::Click($handle)){throw 'Native confirmation click failed'}
+  if(![TunConfirmationWindows]::ClickDialog($dialog,$handle,[uint32]$proc.Id)){throw 'Native confirmation click failed'}
   Wait-Until {if([TunConfirmationWindows]::Windows([uint32]$proc.Id) -notcontains $dialog){$true}} 'Confirmation did not close' | Out-Null
 }
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable runner only'}
@@ -205,8 +213,26 @@ try {
   if(!($archives|Where-Object {(Get-FileHash $_.FullName).Hash -eq $clean})){throw 'Original archive not retained'}
   if((Get-FileHash $profile).Hash -ne $profiles){throw 'Profile data changed'}
   Invoke-Control (Button $main)
-  Confirm-Mode 'Запустить TUN с правами администратора?' 7 '^(?:&?No|&?Нет)$'
-  Write-Host 'PASS repeat TUN physical click reaches confirmation'
+  Confirm-Mode 'Запустить TUN с правами администратора?' 6 '^(?:&?Yes|&?Да)$'
+  Wait-Label $main 'Повторить попытку' | Out-Null
+  if((Journal $main) -notmatch 'Нет подходящих IPv4-адресов сервера'){throw 'Loopback TUN rejection not recorded'}
+  Write-Host 'PASS physical TUN retry reached actual preflight; loopback peer safely refused'
+  Select-Mode $main 'AutoMode'
+  Invoke-Control (Button $main)
+  # Auto chooses a mode based on the real ICS state; decline the known app
+  # confirmation rather than allowing changes outside this fixture.
+  $autoConfirm=Wait-Until {
+    foreach($h in [TunConfirmationWindows]::Windows([uint32]$proc.Id)){
+      if([TunConfirmationWindows]::Class($h) -ne '#32770'){continue}
+      $labels=[TunConfirmationWindows]::Children($h)
+      if(@($labels | Where-Object {$_ -like '*Запустить TUN с правами администратора?*'}).Count -eq 1){return 'tun'}
+      if(@($labels | Where-Object {$_ -like '*Включить системный прокси после проверки VLESS?*'}).Count -eq 1){return 'proxy'}
+      if($labels.Count){throw 'Unexpected auto modal'}
+    }
+  } 'Auto did not select either mode'
+  if($autoConfirm -eq 'tun'){Confirm-Mode 'Запустить TUN с правами администратора?' 7 '^(?:&?No|&?Нет)$'}
+  else{Confirm-Mode 'Включить системный прокси после проверки VLESS?' 7 '^(?:&?No|&?Нет)$'}
+  Write-Host "PASS physical auto selection reached $autoConfirm confirmation" 
   (Journal $main) | Set-Content delivery-report/mode-tun-clean.txt -Encoding UTF8
   Close-App
   Write-Host 'PASS clean TUN record automatically archived in same Connect action, normal confirmation reached and declined'
