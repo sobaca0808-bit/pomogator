@@ -141,3 +141,5 @@ jobs:
           retention-days: 30
 
 
+
+# Accept pre-0.4.14 journal format without bypassing live-core check.
