@@ -65,7 +65,7 @@ try{
             $count++
         }
         if($count -ne [int]$info.files-1){throw 'Manifest count mismatch'}
-        if($info.filename -ne 'PomogatorVpn-0.4.16-win-x64.zip'){throw 'ZIP version mismatch'}
+        if($info.filename -ne 'PomogatorVpn-0.4.17-win-x64.zip'){throw 'ZIP version mismatch'}
         foreach($file in @($exe,(Join-Path $dest 'PomogatorVpn.dll'))){
             $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($file)
             if($v.ProductVersion -notmatch '^0\.4\.16(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.16(?:[.+-]|$)'){throw "Extracted version mismatch $file $($v.ProductVersion) $($v.FileVersion)"}
@@ -189,4 +189,5 @@ finally{
     if($worker -and !$worker.HasExited){$worker.Kill();$worker.WaitForExit(5000)|Out-Null;Write-Host 'OWN_DIAGNOSTIC_WORKER_STOPPED'}
     Stop-Transcript
 }
+
 
