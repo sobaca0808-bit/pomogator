@@ -62,12 +62,14 @@ try
     Check(foreign.PnpInstanceId!=null && own.PnpInstanceId!=null && foreign.PnpInstanceId!=own.PnpInstanceId &&
           foreign.TapGuid!=own.TapGuid && TunWindows.Find(foreign)!=null && TunWindows.Find(own)!=null,"two-distinct-real-tap-devices");
     // Simulate legacy unknown record while an unrelated TAP really exists.
-    LocalData.Save(path,seed with {DeviceLaunchAttempted=true});
+    LocalData.Save(path,seed with {DeviceLaunchAttempted=true,CoreExitConfirmed=false});
     var legacyHash=Hash(path);
     Check((await StaleTunRecovery.Review(path,true)).Code=="original-device-absence-unconfirmed" && Hash(path).SequenceEqual(legacyHash),"ambiguous-legacy-preserved");
     // Reproduce the exact legacy absence error with real unrelated TAPs.
-    var legacyClean=seed with {DeviceLaunchAttempted=true,CoreExitConfirmed=true};
-    LocalData.Save(path,legacyClean);
+    var legacyClean=seed with {DeviceLaunchAttempted=true}; // exact 0.4.13 schema: missing core-exit flag
+    var legacy013=System.Text.Json.JsonSerializer.SerializeToNode(legacyClean)!.AsObject();
+    legacy013.Remove(nameof(TunRecovery.CoreExitConfirmed));
+    File.WriteAllBytes(path,ProtectedData.Protect(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(legacy013),null,DataProtectionScope.CurrentUser));
     original=Hash(path);
     var legacyReview=await StaleTunRecovery.Review(path,true);
     Check(legacyReview.State==StaleTunState.AlreadyClean && legacyReview.ArchivePath!=null &&
@@ -100,7 +102,7 @@ try
             reg.SetValue("Name",TunConfig.Adapter(own.Id));
             reg.SetValue("PnpInstanceID",own.PnpInstanceId!);
         }
-        LocalData.Save(path,late);
+        LocalData.Save(path,late with {CoreExitConfirmed=null});
         original=Hash(path);
         var orphan=await StaleTunRecovery.Review(path,true);
         using(var reg=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(orphanKey+@"\Connection"))
