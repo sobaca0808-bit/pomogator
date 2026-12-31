@@ -35,7 +35,7 @@ internal static class StaleTunRecovery
         if (!MayRecheckCompletedSession(expected))
             return new(StaleTunState.Unknown, Code:"stop-ownership-or-core-unconfirmed");
         var review=await Review(path,true,expected,requireBaseline:true);
-        if(review.State!=StaleTunState.Unknown || review.Code!="identity-or-route-unconfirmed")return review;
+        if(review.State!=StaleTunState.Unknown || review.Code is not ("pnp-state-unconfirmed" or "original-device-absence-unconfirmed" or "session-alias-registration-present" or "route-residue-or-incomplete-table" or "route-inspection-timeout"))return review;
         await Task.Delay(750); // one bounded retry for asynchronous Windows PnP convergence
         return await Review(path,true,expected,requireBaseline:true);
     }
@@ -86,14 +86,15 @@ internal static class StaleTunRecovery
             if(requireBaseline && (expected==null || !MayRecheckCompletedSession(record) ||
                 !SameCompletedPlan(expected,record)))
                 return new(StaleTunState.Unknown,Code:"completed-record-mismatch");
-            var state=await TunWindows.InspectStale(record);
+            string? detail=null;
+            var state=await TunWindows.InspectStale(record,code=>detail=code);
             if(requireBaseline && state==StaleTunState.AlreadyClean &&
                 !TunWindows.MatchesBaseline(record.Before,TunWindows.Capture(System.Net.IPAddress.Parse(record.Peer))))
                 return new(StaleTunState.Unknown,Code:"original-network-unconfirmed");
             if(!NoOtherPomogator() || !File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
                 return new(StaleTunState.Unknown,Code:"record-or-helper-changed");
             if(state!=StaleTunState.AlreadyClean)
-                return new(state,record,state==StaleTunState.OwnedResidual?"exact-owned-device":"identity-or-route-unconfirmed");
+                return new(state,record,state==StaleTunState.OwnedResidual?"exact-owned-device":detail??"identity-or-route-unconfirmed");
             if(!archiveClean)return new(state,record,"already-clean");
             string archive=path+".restored-"+Guid.NewGuid().ToString("N");
             File.Move(path,archive,overwrite:false);
