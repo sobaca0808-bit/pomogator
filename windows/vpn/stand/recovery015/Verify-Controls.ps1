@@ -214,9 +214,20 @@ try {
   if((Get-FileHash $profile).Hash -ne $profiles){throw 'Profile data changed'}
   Invoke-Control (Button $main)
   Confirm-Mode 'Запустить TUN с правами администратора?' 6 '^(?:&?Yes|&?Да)$'
+  Confirm-Mode 'Проверить другой сохранённый профиль' 7 '^(?:&?No|&?Нет)$'
   Wait-Label $main 'Повторить попытку' | Out-Null
   if((Journal $main) -notmatch 'Нет подходящих IPv4-адресов сервера'){throw 'Loopback TUN rejection not recorded'}
   Write-Host 'PASS physical TUN retry reached actual preflight; loopback peer safely refused'
+  $wintun=ById $main 'UseWintun'
+  Invoke-Control $wintun
+  Start-Sleep -Milliseconds 300
+  if($wintun.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On){throw 'Wintun toggle did not select'}
+  Invoke-Control (Button $main)
+  Confirm-Mode 'Запустить TUN с правами администратора?' 6 '^(?:&?Yes|&?Да)$'
+  Confirm-Mode 'Проверить другой сохранённый профиль' 7 '^(?:&?No|&?Нет)$'
+  Wait-Label $main 'Повторить попытку' | Out-Null
+  Invoke-Control $wintun
+  Write-Host 'PASS physical Wintun selection reached real preflight and refused loopback'
   Select-Mode $main 'AutoMode'
   Invoke-Control (Button $main)
   # Auto chooses a mode based on the real ICS state; decline the known app
