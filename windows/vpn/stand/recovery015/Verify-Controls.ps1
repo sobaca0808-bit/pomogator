@@ -10,11 +10,21 @@ function Wait-Until($check,[string]$message){
   do { $r=&$check; if($r){return $r}; Start-Sleep -Milliseconds 500 }while((Get-Date) -lt $deadline)
   throw $message
 }
+function Scroll-Top($main){
+  $scroll=ById $main 'ContentScroll'
+  if(!$scroll){throw 'Main ScrollViewer missing'}
+  $pattern=$scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+  if($pattern.Current.VerticallyScrollable){$pattern.SetScrollPercent(-1,0);Start-Sleep -Milliseconds 250}
+}
 function Invoke-Control($el){
   if(!$el -or !$el.Current.IsEnabled){throw 'Control disabled or missing'}
   $id=$el.Current.AutomationId
   $targetRuntimeId=($el.GetRuntimeId() -join ',')
-  $point=$el.GetClickablePoint()
+  try{$point=$el.GetClickablePoint()}catch {
+    Write-Host "Target $id is outside viewport; scrolling to top and rechecking"
+    Scroll-Top $main
+    $point=$el.GetClickablePoint()
+  }
   $hit=$AE::FromPoint($point)
   $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
   $matched=$false
@@ -95,12 +105,14 @@ function Close-App {
   if(@(Get-Process xray,xray-tun -ErrorAction SilentlyContinue | Where-Object {$_.Id -ne $server.Id}).Count){throw 'Unexpected client engine remains'}
 }
 function Select-Mode($main,[string]$id){
+  Scroll-Top $main
   $radio=Wait-Until {$r=ById $main $id;if($r -and $r.Current.IsEnabled){$r}} "Mode unavailable: $id"
   Invoke-Control $radio
   Start-Sleep -Milliseconds 300
   if(!$radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw "Mode did not select: $id"}
 }
 function Select-Profile($main,[int]$index){
+  Scroll-Top $main
   $list=ById $main 'Servers'
   $items=$list.FindAll($desc,[System.Windows.Automation.PropertyCondition]::new($AE::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem))
   if($items.Count -ne 2){throw 'Two fixture profiles expected'}
@@ -111,8 +123,11 @@ function Journal($main){
   $p=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Результаты проверок и журнал'))
   if($p){$p.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()}
   $j=$main.FindFirst($desc,[System.Windows.Automation.PropertyCondition]::new($AE::NameProperty,'Журнал событий'))
-  if($j){return $j.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
-  return ''
+  $value=''
+  if($j){$value=$j.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
+  if($p){$p.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()}
+  Scroll-Top $main
+  return $value
 }
 function Button($main){
   Wait-Until {$b=ById $main 'Connect';if($b -and $b.Current.IsEnabled){$b}} 'Connect button disabled'
