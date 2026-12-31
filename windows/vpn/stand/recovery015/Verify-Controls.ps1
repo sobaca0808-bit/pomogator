@@ -72,6 +72,9 @@ public static class TunConfirmationWindows {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder s,int n);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr wp,IntPtr lp,uint flags,uint ms,out IntPtr result);
+    public static bool Decline(IntPtr h){IntPtr result;return IsWindowEnabled(h) && SendMessageTimeout(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
     public static string Text(IntPtr h){var s=new StringBuilder(4096);GetWindowText(h,s,s.Capacity);return s.ToString();}
     public static string Class(IntPtr h){var s=new StringBuilder(256);GetClassName(h,s,s.Capacity);return s.ToString();}
     public static IntPtr[] Windows(uint pid){
@@ -95,8 +98,8 @@ try {
   } 'Normal TUN connection did not reach expected confirmation'
   $noHandle=[TunConfirmationWindows]::GetDlgItem($dialog,7)
   if($noHandle -eq [IntPtr]::Zero -or [TunConfirmationWindows]::Class($noHandle) -ne 'Button' -or [TunConfirmationWindows]::Text($noHandle) -notmatch '^(?:&?No|&?Нет)$'){throw 'Verified No button missing'}
-  $no=$AE::FromHandle($noHandle)
-  Invoke-Control $no
+  if(![TunConfirmationWindows]::Decline($noHandle)){throw 'Native No click failed'}
+  Wait-Until {if([TunConfirmationWindows]::Windows([uint32]$proc.Id) -notcontains $dialog){$true}} 'TUN confirmation did not close' | Out-Null
 } catch {
   foreach($h in [TunConfirmationWindows]::Windows([uint32]$proc.Id)){
     Write-Host "APP_WINDOW handle=$h class=$([TunConfirmationWindows]::Class($h)) title=$([TunConfirmationWindows]::Text($h))"
