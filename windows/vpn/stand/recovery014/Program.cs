@@ -104,6 +104,40 @@ try
         }
         LocalData.Save(path,late with {CoreExitConfirmed=null});
         original=Hash(path);
+        // Recreate the parent preflight core still running after helper exit.
+        // On the disposable stand, start only the bundled, exact engine with
+        // a loopback-only inbound, then stop that exact process before review.
+        var enginePath=Path.Combine(AppContext.BaseDirectory,"xray-tun.exe");
+        var engineConfig=Path.Combine(root,"recovery-core.json");
+        var listenPort=Xray.FreePort();
+        File.WriteAllText(engineConfig,System.Text.Json.JsonSerializer.Serialize(new {
+            log=new {loglevel="none"},
+            inbounds=new[]{new {listen="127.0.0.1",port=listenPort,protocol="http"}},
+            outbounds=new[]{new {protocol="blackhole"}}
+        }));
+        var start=new System.Diagnostics.ProcessStartInfo(enginePath) {
+            UseShellExecute=false,CreateNoWindow=true
+        };
+        start.ArgumentList.Add("run");
+        start.ArgumentList.Add("-config");
+        start.ArgumentList.Add(engineConfig);
+        using(var reference=System.Diagnostics.Process.Start(start) ?? throw new Exception("Test core failed"))
+        {
+            try
+            {
+                await Task.Delay(350);
+                Check(!reference.HasExited,"real-preflight-core-running");
+                var blocked=await StaleTunRecovery.Review(path,true);
+                Check(blocked.Code=="original-device-absence-unconfirmed" &&
+                    Hash(path).SequenceEqual(original) && TunWindows.Find(foreign)!=null,
+                    "live-preflight-core-retains-orphan-record");
+            }
+            finally
+            {
+                if(!reference.HasExited)reference.Kill();
+                Check(reference.WaitForExit(10000),"exact-test-preflight-core-stopped");
+            }
+        }
         var orphan=await StaleTunRecovery.Review(path,true);
         using(var reg=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(orphanKey+@"\Connection"))
             Check(orphan.State==StaleTunState.AlreadyClean && orphan.ArchivePath!=null &&
@@ -161,6 +195,12 @@ try
     phase.Begin();
     phase.End(true,recoveryPending:true);
     Check(phase.Phase==Phase.Error,"genuine-error-retained");
+    Check(!MainWindow.PeerDnsRequiresReconnect(true,true,0),"rotating-dns-healthy-pinned-vless-continues");
+    Check(!MainWindow.PeerDnsRequiresReconnect(true,true,3),"rotating-dns-authenticated-https-remains-confirmed");
+    Check(!MainWindow.PeerDnsRequiresReconnect(true,false,1),"rotating-dns-single-probe-failure-does-not-stop");
+    Check(!MainWindow.PeerDnsRequiresReconnect(true,false,2),"rotating-dns-second-probe-failure-does-not-stop");
+    Check(MainWindow.PeerDnsRequiresReconnect(true,false,3),"rotating-dns-and-repeated-https-failure-reconnect");
+    Check(!MainWindow.PeerDnsRequiresReconnect(false,false,3),"unchanged-dns-existing-health-policy");
     Check(MainWindow.UseDiagnosticWindow(true,true,true),"diagnostic-window-by-default");
     Check(!MainWindow.UseDiagnosticWindow(true,true,false),"continuous-only-explicit-and-all-gates");
     Check(MainWindow.UseDiagnosticWindow(true,false,false),"continuous-denied-when-old-checks-failed");
