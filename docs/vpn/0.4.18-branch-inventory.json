@@ -1,0 +1,774 @@
+{
+  "schema": "sm-branch-review-v1",
+  "date_msk": "2027-01-02",
+  "repository": "sobaca0808-bit/pomogator",
+  "reference_build": "1e4e5541e0d5dd57d7d3e6ffff86cca6c349c4a0",
+  "main_before": "556eaef13df455dbe02f41da753daf7a8e3b00fe",
+  "original_branch_count": 96,
+  "counts": {
+    "ancestor": 37,
+    "diverged": 58,
+    "ahead": 1
+  },
+  "decision": "Preserve all original references; no automatic deletion/merge. Exact release/control refs and scoped integration branch separate.",
+  "original_branches": [
+    {
+      "branch": "audit/048-b-component-review",
+      "sha": "7cd4403e65396186e3d19683245a36e6571d60d3",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "audit/048-b-flat-zip-static",
+      "sha": "5d6db30fa4f79f262068b6caec57b9fa8e1fd27c",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "audit/048-b-protected-delivery",
+      "sha": "bf4409857279a4d317150d7d0f746f72b1e68cd9",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "audit/048-b-rollback-artifact-security",
+      "sha": "24460785f2eead1e72dd8c56d716ec7649eec7ef",
+      "relationship_to_build": "diverged",
+      "ahead_by": 8,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "audit/048-b-runtime-acceptance",
+      "sha": "74ed95415d6c597ea0b352ed9a1ddccb69f33b7b",
+      "relationship_to_build": "diverged",
+      "ahead_by": 18,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "develop-v0.1",
+      "sha": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "diagnostic/network-doctor-0.1.0",
+      "sha": "7f92f1bcc31d98f489e6c81a93e5b850d4400bae",
+      "relationship_to_build": "diverged",
+      "ahead_by": 11,
+      "behind_by": 110,
+      "merge_base": "27b3b24519439bb21504e1e5c2d885b56eea9958",
+      "decision": "retain"
+    },
+    {
+      "branch": "diagnostic/network-doctor-nd001-isolation-lab",
+      "sha": "630c6792779537225e93346e4274227344083db5",
+      "relationship_to_build": "diverged",
+      "ahead_by": 31,
+      "behind_by": 110,
+      "merge_base": "27b3b24519439bb21504e1e5c2d885b56eea9958",
+      "decision": "retain"
+    },
+    {
+      "branch": "diagnostic/network-doctor-nd001-review",
+      "sha": "be04fb1ad926a463e9bdceb56b2241b8801a29d0",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 110,
+      "merge_base": "27b3b24519439bb21504e1e5c2d885b56eea9958",
+      "decision": "retain"
+    },
+    {
+      "branch": "main",
+      "sha": "556eaef13df455dbe02f41da753daf7a8e3b00fe",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-next",
+      "sha": "c8814e1fad5ba3c8e62fa2361def55b9ac22620c",
+      "relationship_to_build": "diverged",
+      "ahead_by": 22,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-stable",
+      "sha": "19466606f14ec28f4d7e53fcc579e447766f65d0",
+      "relationship_to_build": "diverged",
+      "ahead_by": 17,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2-fixes",
+      "sha": "b9c874d500f8703fd027aeaae27eef3730bc20f2",
+      "relationship_to_build": "diverged",
+      "ahead_by": 6,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2-pages",
+      "sha": "998975b659dcd651e8e31ea12e761863d84254d1",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2",
+      "sha": "763978cff6a0f52bf53e9a103207a409368f2ec5",
+      "relationship_to_build": "diverged",
+      "ahead_by": 1,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.1-preview",
+      "sha": "36d33160e4cbfe6b22370be736fa9d88561ff1b7",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.1",
+      "sha": "36d33160e4cbfe6b22370be736fa9d88561ff1b7",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.2-preview",
+      "sha": "072690e233b2f85f3597d406768caba1a6d5c840",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.2",
+      "sha": "072690e233b2f85f3597d406768caba1a6d5c840",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.3-preview",
+      "sha": "301582ef21fe2bcc52acd7092f0ab1674d6d28eb",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.3",
+      "sha": "301582ef21fe2bcc52acd7092f0ab1674d6d28eb",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.4-preview",
+      "sha": "02584d3f47d76b559bbfff7a32cba0c07944f62c",
+      "relationship_to_build": "diverged",
+      "ahead_by": 16,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.4",
+      "sha": "02584d3f47d76b559bbfff7a32cba0c07944f62c",
+      "relationship_to_build": "diverged",
+      "ahead_by": 16,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "organizer-v0.2.5-glass",
+      "sha": "19466606f14ec28f4d7e53fcc579e447766f65d0",
+      "relationship_to_build": "diverged",
+      "ahead_by": 17,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "pack/v0.4.8-4af6016",
+      "sha": "fb951c62bacae8d2832e0f433338e48d10ef9eb6",
+      "relationship_to_build": "diverged",
+      "ahead_by": 2,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ack-control-guard-264f1c7",
+      "sha": "b177ae916f4e76ed45cf0dfde359aa145354d33d",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ack-control-independent",
+      "sha": "264f1c70d7b00f98d53e1ea3d848dddfd6003165",
+      "relationship_to_build": "diverged",
+      "ahead_by": 11,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ack-read-offline",
+      "sha": "15d0b929ac5f4c823974ac3e5e8a38ea7022af94",
+      "relationship_to_build": "diverged",
+      "ahead_by": 13,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ack-tun-independent",
+      "sha": "85c333e8acc90958497d69d00ffd6b942a2200c2",
+      "relationship_to_build": "diverged",
+      "ahead_by": 17,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ack-tun-observer",
+      "sha": "bf3b328a4b059d770e7b21d3be0fcc36298b0b78",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ackcheck-direct3-048",
+      "sha": "5733fefaa0253bc26fbfd931f4ed7d54f8e59a12",
+      "relationship_to_build": "diverged",
+      "ahead_by": 5,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/ackcheck-direct-048",
+      "sha": "04b4057f874b55abf367f950dc2aedb1ee8c47c1",
+      "relationship_to_build": "diverged",
+      "ahead_by": 4,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.2",
+      "sha": "0bb6625d4f6ab2f140d08dc9f7087f5d2e82e2be",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.3",
+      "sha": "a7725622767cf9593d08a2bbed46479b8421a6fa",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.4",
+      "sha": "7125c430472a8d889c082b820efcab11ee368b15",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.5",
+      "sha": "d41fc1f474008e8b36dafe7e6c82b1c27f8b989e",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.6",
+      "sha": "c83ac0bef563b33caa80a289ef8046ded00f58ce",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.7",
+      "sha": "6e68f38adcaee28b81b8a85a2a14e168aa1c424e",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.8-pktmon-segment",
+      "sha": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/v0.4.8",
+      "sha": "36abba3a90b6844ffb33545a439a8722dd051c82",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/vpn-0.4.0",
+      "sha": "b56477523e235ae0261936df166581f89019b3c9",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/vpn-0.4.1",
+      "sha": "cc43fba4ba0a4df7733561bd5fd0e0131b20da29",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/002-desktop-sync",
+      "sha": "d1ade34a740cc420bcf035670bd519e4fbb2e206",
+      "relationship_to_build": "diverged",
+      "ahead_by": 24,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/003-tls-sync",
+      "sha": "131fdc215a3bda5e691a28b0fab49f4c3a2a502f",
+      "relationship_to_build": "diverged",
+      "ahead_by": 25,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/004-real-pc-observer",
+      "sha": "cbbf4ba1960cdddf2236c1dafcb64c538f6b7426",
+      "relationship_to_build": "diverged",
+      "ahead_by": 29,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/005-rollback-timing",
+      "sha": "c393acc879e1a0ebdb9b281c90e2e647cdf2f88b",
+      "relationship_to_build": "diverged",
+      "ahead_by": 30,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/006-qpc-rollback",
+      "sha": "e720a430554ee4e510c2221f489edca03a60c11d",
+      "relationship_to_build": "diverged",
+      "ahead_by": 2,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/007-field-qpc",
+      "sha": "eebdafe1f8bf9ec371da293a0cfe4ff95df88400",
+      "relationship_to_build": "diverged",
+      "ahead_by": 3,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/007-manual-start",
+      "sha": "041bfd4fed83f2e4a01942c98719483229a3135b",
+      "relationship_to_build": "diverged",
+      "ahead_by": 5,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/008-guard-crash",
+      "sha": "cfa7c38d9060f94534ed5496ce17d5fcd7f198d6",
+      "relationship_to_build": "diverged",
+      "ahead_by": 5,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/009-etw-capability",
+      "sha": "f8758f4a185875b90df334ac5d337189e5e5a2a6",
+      "relationship_to_build": "diverged",
+      "ahead_by": 4,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/010-wintun-etw",
+      "sha": "fc0b3fd6a68914c10dd325e6a295ed48e15f42e5",
+      "relationship_to_build": "diverged",
+      "ahead_by": 5,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/011-afd-wintun",
+      "sha": "2cf52837f93b87f42d1fa93af973422ec6ac99b4",
+      "relationship_to_build": "diverged",
+      "ahead_by": 6,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/014-passive-etw",
+      "sha": "a27767707ad32e63cd60fa7af55b5b64808fe8f2",
+      "relationship_to_build": "diverged",
+      "ahead_by": 9,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/016-tcp-metadata",
+      "sha": "c561fac31868cdc57b821c4d5b196d87addb8d37",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/018-offline-reports",
+      "sha": "6a9328a692b748898c67581248718c07268c2685",
+      "relationship_to_build": "diverged",
+      "ahead_by": 11,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/019-single-control",
+      "sha": "6824b101a75a456fece5c39f5553bda335b6347f",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/020-offline-ambiguity",
+      "sha": "36635e7d9a4397376444f567d8e991f20c5ca1b8",
+      "relationship_to_build": "diverged",
+      "ahead_by": 12,
+      "behind_by": 124,
+      "merge_base": "4af6016af241c89ae12ca1e2a29bc5e6d3aad202",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-b-from-example-control",
+      "sha": "fe0658cf18697bdd040acb007e06a4f4fc01ebcf",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-direct-vless-ab",
+      "sha": "e75e8dab75d7975a2e410e05c275faa699341818",
+      "relationship_to_build": "diverged",
+      "ahead_by": 2,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-direct-vless-b-pnp-recovery",
+      "sha": "1f11513743ea5a3dc3054ac33029c0ac6b880f20",
+      "relationship_to_build": "diverged",
+      "ahead_by": 7,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-direct-vless-b-rollback",
+      "sha": "dd665efa1e7e190bc8fb2213fd64e67e1666ff59",
+      "relationship_to_build": "diverged",
+      "ahead_by": 5,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-direct-vless-b-startup",
+      "sha": "50ce23cc6e402eaaa09b1d24f38234fce426e42f",
+      "relationship_to_build": "diverged",
+      "ahead_by": 4,
+      "behind_by": 123,
+      "merge_base": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/048-example-control",
+      "sha": "4d617c3481abac37e391ff6c45584729032e95f8",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/049-delivery-check",
+      "sha": "9774cc5f3bb44d666efa211ea0e46ec24e9a0cdd",
+      "relationship_to_build": "diverged",
+      "ahead_by": 1,
+      "behind_by": 119,
+      "merge_base": "75761def4d021ec3f30e72f26ab4e137bd9f8fc7",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/049-gvisor-tcp",
+      "sha": "75761def4d021ec3f30e72f26ab4e137bd9f8fc7",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/049-systemtcp-nat",
+      "sha": "ee7cdcc44cb126c0645f1071be2db893e01ac566",
+      "relationship_to_build": "diverged",
+      "ahead_by": 1,
+      "behind_by": 119,
+      "merge_base": "75761def4d021ec3f30e72f26ab4e137bd9f8fc7",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/049-tap-proof",
+      "sha": "edd2a0c7cf21075255600a8b044657d8eb58274a",
+      "relationship_to_build": "diverged",
+      "ahead_by": 11,
+      "behind_by": 119,
+      "merge_base": "75761def4d021ec3f30e72f26ab4e137bd9f8fc7",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0410-tap",
+      "sha": "c65b638692d2712d085c406d28187669a4594aa8",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0411-tap-install",
+      "sha": "27b3b24519439bb21504e1e5c2d885b56eea9958",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-proxy-recovery",
+      "sha": "f84a5833ced46be94ead16df1b4de01320d5ef9a",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-tunnel-repeatability",
+      "sha": "f9c7177719bcc01edf6f8273a5ed94e1037b18b0",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-wfp-experiment-004",
+      "sha": "e74eb15b0e08996ca72cf7ba29ac4f70e1d9efdc",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-wfp-experiment-006",
+      "sha": "760a41eb99f1354a1ff193f5202539b39ca2abfc",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-wfp-experiment-007",
+      "sha": "37caaebed813458a7b55d9793cc8e1349e385d23",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0412-wfp-experiment-008",
+      "sha": "585fe51142108a5bab6ac6adb0164bb9cd6b26ac",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0413-wfp-experiment-009",
+      "sha": "2a7e9d3f39c232baf2abf436225bd8b14972033a",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0413-wfp-experiment-010",
+      "sha": "9743ffa7844a8bbb8df31ee769f3af69af827947",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0413-wfp-experiment-011-012",
+      "sha": "66b5917d060044b9ff655a3f39d700f5c67a7ee1",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0413-wfp-experiment-013",
+      "sha": "a69036b84e711d2f1fb6a0526404b835896e1e3b",
+      "relationship_to_build": "diverged",
+      "ahead_by": 15,
+      "behind_by": 57,
+      "merge_base": "3cfe2334337c7a0e0ed177e7f20d3c5be29274c7",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0414-recovery-field",
+      "sha": "4e148f71abdd947a549fade1d6bf3688f507f95d",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0415-recovery-controls",
+      "sha": "8ddef392a89e60d0d7f0a7e9556f76edf668385d",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0416-mode-isolation",
+      "sha": "7dc0747cf0e34d7f6a9891430aa133edc2362a5e",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0417-physical-click-recovery",
+      "sha": "c50b8bceb3245d91aa769520933a6ad249737e49",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "test/0418-pinned-peer-health",
+      "sha": "efd91596ca2c3dbac913cdf141026afde88fe95c",
+      "relationship_to_build": "ahead",
+      "ahead_by": 2,
+      "behind_by": 0,
+      "merge_base": "1e4e5541e0d5dd57d7d3e6ffff86cca6c349c4a0",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-experimental-sing-box",
+      "sha": "abfdee81d9ff8b0f6b04d9183ac5d998c412f67f",
+      "relationship_to_build": "diverged",
+      "ahead_by": 11,
+      "behind_by": 184,
+      "merge_base": "177017fa67139d69a23e5fe50c824bf1ffdfc801",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.1.0",
+      "sha": "6bd34a307cc63f89eb57a5b012345baf60c5b301",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.0-tun",
+      "sha": "bddea5d9cb34f9e19ef76b04c5e192e000e22e64",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.1-tun-fix",
+      "sha": "cd18cd0c4b0c0f81a4cfa56a12e5ec620299d80b",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.4-egress-ab",
+      "sha": "177017fa67139d69a23e5fe50c824bf1ffdfc801",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.4-uplink",
+      "sha": "39201ae9bf25cdc0c84d8769f69b4bc9283a659c",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.8-tun-peer",
+      "sha": "de8463edf0b0aa85f12ef4a198b268ce930848df",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "vpn-v0.3.9-verified-endpoints",
+      "sha": "74ae32706fbf854a1327630b49ee9000c87d339a",
+      "relationship_to_build": "ancestor",
+      "decision": "retain"
+    },
+    {
+      "branch": "wifi-client-diagnostics",
+      "sha": "9b3c8bba9424dcf1af304bdf4bd1a5adafcb7639",
+      "relationship_to_build": "diverged",
+      "ahead_by": 10,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "wifi-lite",
+      "sha": "f486b49ede8820d0cc99293897c084da44b065f7",
+      "relationship_to_build": "diverged",
+      "ahead_by": 3,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    },
+    {
+      "branch": "wifi-v0.2.0",
+      "sha": "c2f3dc6478aaf7959532ccf4e5ad584125b2b0da",
+      "relationship_to_build": "diverged",
+      "ahead_by": 8,
+      "behind_by": 216,
+      "merge_base": "7277f296c2cc3d281f4599f4ed00adea80abf86b",
+      "decision": "retain"
+    }
+  ],
+  "new_refs": {
+    "stable/vpn-0.4.18": "1e4e5541e0d5dd57d7d3e6ffff86cca6c349c4a0",
+    "control/vpn-0.4.13": "3cfe2334337c7a0e0ed177e7f20d3c5be29274c7",
+    "integration/vpn-0.4.18": "a718af0f4bf9b94ff70b59c025435b3115084d95 (source-only starting point; subsequent documentation commits)"
+  }
+}
