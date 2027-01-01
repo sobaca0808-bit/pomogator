@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private string? tunStage, tunEngineNote, tunEnd;
     private long nextPeerCheck;
     private string? peerHost;
+    private bool peerDnsMismatch;
     private bool startingTun, exampleWindow;
     private long exampleDeadline;
     private string tunStatus = "TUN: выключен.";
@@ -717,6 +718,7 @@ public partial class MainWindow : Window
                 tunStatus = example != null ? "TUN: отдельный HTTPS example.com подтверждён на TUN; прежние проверки см. в журнале." :
                     "TUN: интерфейс, маршруты, системный DNS и HTTPS через TUN подтверждены. IPv6 блокируется.";
                 peerHost = profile.Host;
+                peerDnsMismatch = false;
                 nextPeerCheck = Environment.TickCount64 + 120000;
                 result = TimeSpan.FromMilliseconds(example?.Milliseconds ?? tunChecks.Https.Milliseconds);
             }
@@ -1023,6 +1025,11 @@ public partial class MainWindow : Window
         try
         {
             active.Dispose();
+            // The UI's pinned preflight Xray is independent of the helper.
+            // Close it before checking that every old core has stopped.
+            // The helper has already joined and performed its own rollback.
+            core?.Dispose();
+            core = null;
             record=active.SavedRecovery(); // includes the exact PnP ID committed by the helper
 #if TUN_AB_UI
             if (TunAbFixture.Active) abRecord=record;
@@ -1207,6 +1214,12 @@ public partial class MainWindow : Window
         await CheckRunningConnection(true);
     }
 
+    // A DNS answer is not proof that the currently pinned and authenticated
+    // VLESS transport has changed. Existing per-second interface/route guards
+    // remain mandatory. Never change a live route or pinned endpoint here.
+    internal static bool PeerDnsRequiresReconnect(bool dnsMismatch, bool authenticatedHttps, int consecutiveFailures) =>
+        dnsMismatch && !authenticatedHttps && consecutiveFailures >= 3;
+
     private async Task CheckRunningConnection(bool manual)
     {
         if (exampleWindow || verifying || core is not { } process || health == null || !Connection.Active) return;
@@ -1235,10 +1248,14 @@ public partial class MainWindow : Window
                 {
                     var addresses = await Dns.GetHostAddressesAsync(peerHost!, AddressFamily.InterNetwork, lookup.Token);
                     if (token.IsCancellationRequested || core != process) return;
-                    if (addresses.Length != 0 && !addresses.Select(address => address.ToString()).Contains(active.Record.Peer))
+                    if (addresses.Length != 0)
                     {
-                        Stop(true, "IPv4-адрес сервера изменился. Подключитесь снова для безопасного обновления маршрута.");
-                        return;
+                        var moved = !addresses.Any(address => address.Equals(IPAddress.Parse(active.Record.Peer)));
+                        if (moved && !peerDnsMismatch)
+                            AddLog("TUN_PEER_DNS_ROTATION · DNS не вернул закреплённый IPv4. Проверяется действующий закреплённый канал VLESS; маршрут и фильтры не меняются.");
+                        if (!moved && peerDnsMismatch)
+                            AddLog("TUN_PEER_DNS_MATCH · DNS вновь вернул закреплённый IPv4.");
+                        peerDnsMismatch = moved;
                     }
                 }
                 catch (Exception error) when (error is SocketException or OperationCanceledException)
@@ -1269,6 +1286,11 @@ public partial class MainWindow : Window
             if (token.IsCancellationRequested || core != process) return;
             lastCheck = DateTimeOffset.Now;
             var next = healthPolicy.Observe(result.HasValue);
+            if (tun != null && PeerDnsRequiresReconnect(peerDnsMismatch, tunHttps == true, healthPolicy.ConsecutiveFailures))
+            {
+                Stop(true, "DNS сервера изменился, и HTTPS через закреплённый VLESS не подтверждён повторными проверками. Подключитесь снова для безопасного обновления маршрута.");
+                return;
+            }
             ScheduleHealth(next ?? TimeSpan.FromMinutes(1));
             var wasUnstable = Connection.Phase == Phase.Unstable;
             Connection.ReportHealth(result.HasValue, tunHttps);
