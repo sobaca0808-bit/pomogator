@@ -1,0 +1,77 @@
+name: 0.4.18 pinned endpoint and cleanup regression
+on:
+  push:
+    branches: [test/0418-pinned-peer-health]
+    paths:
+      - '.github/workflows/vpn-0418-peer-health.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  regression:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Protection enabled on disposable Windows stand
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Not a verified disposable GitHub-hosted runner'}
+          ./windows/vpn/stand/Delivery-Protection.ps1
+          Move-Item 'delivery-report/protection.log' 'delivery-report/protection-preparation.log'
+          ./windows/vpn/stand/Delivery-Protection-013.ps1
+      - name: Compile application and regression harness with verified 0.4.17 runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $run=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/53020809335' -Headers $headers
+          if($run.conclusion -ne 'success'){throw 'Previous exact runtime gate incomplete'}
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18352051326/zip' -Headers $headers -OutFile exact-017.zip
+          if((Get-FileHash exact-017.zip).Hash -ne '5e180d5e02936c4d66a9e1a192257e07599d410fd9fe36145b7e9a626378367a'){throw 'Exact runtime mismatch'}
+          Expand-Archive exact-017.zip runtime-expanded
+          if((Get-FileHash runtime-expanded/xray-tun.exe).Hash -ne '461b46cfc78b16e43cd80d22c2a04f5ccf63c8e8066509241779bdad5109fecc'){throw 'Engine mismatch'}
+          dotnet build windows/vpn/app/PomogatorVpn.csproj -c Release -p:TunAbUiFixture=false -o candidate-build
+          $version=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'candidate-build/PomogatorVpn.dll'))
+          if($version.FileVersion -notmatch '^0\.4\.18(?:[.+-]|$)'){throw 'Version mismatch'}
+          dotnet build windows/vpn/stand/recovery014/Recovery014.csproj -c Release -p:TunAbUiFixture=false -o recovery-build
+          New-Item recovery-build/drivers -ItemType Directory -Force | Out-Null
+          Copy-Item runtime-expanded/drivers/OpenVPN-2.7.10-I001-amd64.msi recovery-build/drivers/
+          Copy-Item runtime-expanded/xray-tun.exe recovery-build/
+      - name: DNS rotation policy and real TAP recovery with live reference core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          & ./recovery-build/UiTests.exe 2>&1 | Tee-Object delivery-report/peer-health-recovery.txt
+          if($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -LiteralPath delivery-report/peer-health-recovery.txt -Pattern '^RECOVERY_STAND_PASS$')){throw 'Regression failed'}
+      - name: Confirm protection unchanged
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $m=Get-MpComputerStatus;$p=Get-MpPreference
+          if(!$m.AntivirusEnabled -or !$m.RealTimeProtectionEnabled -or !$m.OnAccessProtectionEnabled -or !$m.BehaviorMonitorEnabled -or !$m.IoavProtectionEnabled){throw 'Protection lost'}
+          if(Test-Path 'delivery-report/protected-start.txt'){
+            $start=[DateTime]::Parse((Get-Content 'delivery-report/protected-start.txt' -Raw)).ToLocalTime()
+            if(@(Get-MpThreatDetection|Where-Object {$_.InitialDetectionTime -ge $start}).Count){throw 'Detection after protected preflight'}
+            $after=$p | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection
+            $before=Get-Content 'delivery-report/defender-preferences.json' -Raw | ConvertFrom-Json
+            if(($before|ConvertTo-Json -Depth 5 -Compress) -ne ($after|ConvertTo-Json -Depth 5 -Compress)){throw 'Protection preferences changed'}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: peer-health-recovery-evidence
+          path: delivery-report/
+          if-no-files-found: warn
+          retention-days: 30
