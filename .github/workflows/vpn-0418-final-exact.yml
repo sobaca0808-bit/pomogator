@@ -1,0 +1,125 @@
+name: 0.4.18 exact tested ZIP final launch acceptance
+on:
+  push:
+    branches: [test/0418-pinned-peer-health]
+    paths:
+      - '.github/workflows/vpn-0418-final-exact.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  accept:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.428
+      - name: Authorized protection strengthening on disposable hosted stand only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Not a verified disposable GitHub-hosted runner'}
+          ./windows/vpn/stand/Delivery-Protection.ps1
+          Move-Item 'delivery-report/protection.log' 'delivery-report/protection-preparation.log'
+          ./windows/vpn/stand/Delivery-Protection-013.ps1
+      - name: Retrieve the exact scanned UI tested 0.4.18 ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $jobs=Invoke-RestMethod 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/runs/53137310999/jobs' -Headers $headers
+          foreach($name in @('Build only application from checked-out source and proven prior runtime','Scan complete runtime ZIP and all expanded files','Real TAP recovery ownership regression on disposable runner','Actual UI regression on exact scanned candidate','Actual Chrome download with Safe Browsing active; stop on warning','Ordinary Explorer extraction of the identical Chrome artifact')){
+            if(@($jobs.jobs.steps | Where-Object {$_.name -eq $name -and $_.conclusion -eq 'success'}).Count -ne 1){throw "Missing prior exact gate $name"}
+          }
+          New-Item runtime-stage -ItemType Directory -Force | Out-Null
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18399823898/zip' -Headers $headers -OutFile runtime-stage/PomogatorVpn-0.4.18-win-x64.zip
+          if((Get-FileHash runtime-stage/PomogatorVpn-0.4.18-win-x64.zip).Hash -ne 'edf6ba80bd7c42b93ec509ff6ef1e1b7f76b92ad3ca4470743daf5635e50b9b1'){throw 'Exact prior ZIP mismatch'}
+          Invoke-WebRequest 'https://api.github.com/repos/sobaca0808-bit/pomogator/actions/artifacts/18400339416/zip' -Headers $headers -OutFile prior-evidence.zip
+          if((Get-FileHash prior-evidence.zip).Hash -ne '4829b6ea584e3bdaa5fa7b9fe72560e47671730772aab1a10007ba66a026783d'){throw 'Prior evidence mismatch'}
+          Expand-Archive prior-evidence.zip prior-evidence
+          foreach($name in @('runtime-package.json','defender-runtime-gate.txt','tap-recovery-regression.txt')){
+            $f=@(Get-ChildItem prior-evidence -Recurse -File | Where-Object {$_.Name -eq $name})
+            if($f.Count -ne 1){throw "Prior evidence missing $name"}
+            Copy-Item $f[0].FullName "delivery-report/$name"
+          }
+          if((Get-Content delivery-report/defender-runtime-gate.txt -Raw).Trim() -ne 'PASS'){throw 'Prior exact archive scan gate failed'}
+          if(!(Select-String -Quiet -LiteralPath delivery-report/tap-recovery-regression.txt -Pattern '^RECOVERY_STAND_PASS$')){throw 'Prior TAP gate failed'}
+          @'
+          import hashlib,json,pathlib,zipfile
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          p=json.loads(pathlib.Path("delivery-report/runtime-package.json").read_text(encoding="utf-8-sig"))
+          package=pathlib.Path("runtime-stage")/p["filename"]
+          assert sha(package.read_bytes())==p["sha256"]=="edf6ba80bd7c42b93ec509ff6ef1e1b7f76b92ad3ca4470743daf5635e50b9b1"
+          with zipfile.ZipFile(package) as z:
+              assert z.testzip() is None
+              names=[i.filename for i in z.infolist() if not i.is_dir()]
+              assert len(names)==p["files"] and len({n.casefold() for n in names})==len(names)
+              assert all(not pathlib.PurePosixPath(n).is_absolute() and ".." not in pathlib.PurePosixPath(n).parts and chr(92) not in n and ":" not in n for n in names)
+              manifest={n:d for d,n in (line.split("  ",1) for line in z.read("SHA256SUMS.txt").decode("utf-8-sig").splitlines())}
+              assert set(manifest)==set(names)-{"SHA256SUMS.txt"}
+              assert all(sha(z.read(n))==d.lower() for n,d in manifest.items())
+              assert sha(z.read("xray-tun.exe"))=="461b46cfc78b16e43cd80d22c2a04f5ccf63c8e8066509241779bdad5109fecc"
+              assert sha(z.read("PomogatorVpn.exe"))==p["apphost_sha256"]
+              assert sha(z.read("PomogatorVpn.dll"))==p["dll_sha256"]
+              assert json.loads(z.read("DELIVERY-PROVENANCE.json"))["build_commit"]=="1e4e5541e0d5dd57d7d3e6ffff86cca6c349c4a0"
+              z.extractall("runtime-expanded")
+          print("IDENTICAL_PRIOR_SCANNED_UI_TESTED_ZIP PASS",len(manifest))
+          '@ | python -
+          # The prior scan was independently verified; repeat on this fresh stand.
+          Remove-Item delivery-report/defender-runtime-gate.txt
+      - name: Scan the identical tested ZIP on this stand
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-Defender-0418.ps1 -Stage runtime -UseMicrosoftCmdlet
+      - name: Actual Chrome download with Safe Browsing active; stop on warning
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME_ARTIFACT_ID: "18399823898"
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          python -m pip install websocket-client==1.8.0
+          python windows/vpn/stand/Delivery-ComponentChrome.py runtime
+      - name: Ordinary Explorer extraction of the identical Chrome artifact
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch0415.ps1 -Mode Extract
+      - name: Verify ordinary shell launch via proven exact native confirmation control, version, export and exit
+        shell: pwsh
+        run: ./windows/vpn/stand/Delivery-ResumeLaunch0415.ps1 -Mode Launch
+      - name: Record unchanged protection and all new detections
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          for($attempt=1;$attempt -le 6;$attempt++){
+            try {$m=Get-MpComputerStatus -ErrorAction Stop;$p=Get-MpPreference -ErrorAction Stop;break}
+            catch {if($attempt -eq 6 -or $_.Exception.Message -notmatch '0x800106ba'){throw};Start-Sleep -Seconds 5}
+          }
+          $m | Select AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled | ConvertTo-Json | Tee-Object 'delivery-report/defender-final.json'
+          $p | Select ExclusionPath,ExclusionExtension,ExclusionProcess,ExclusionIpAddress,DisableAutoExclusions,DisableArchiveScanning,DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,PUAProtection | ConvertTo-Json -Depth 4 | Set-Content 'delivery-report/defender-preferences-final.json'
+          if(Test-Path 'delivery-report/protected-start.txt'){
+            if(!$m.AntivirusEnabled -or !$m.RealTimeProtectionEnabled -or !$m.OnAccessProtectionEnabled -or !$m.BehaviorMonitorEnabled -or !$m.IoavProtectionEnabled){throw 'Protection lost'}
+            $start=[DateTime]::Parse((Get-Content 'delivery-report/protected-start.txt' -Raw)).ToLocalTime()
+            $detections=@(Get-MpThreatDetection|Where-Object {$_.InitialDetectionTime -ge $start})
+            $detections|Select ThreatID,Resources,InitialDetectionTime,ActionSuccess,ThreatStatusID|ConvertTo-Json -Depth 4|Set-Content 'delivery-report/final-detections.json'
+            if($detections.Count){throw 'Detection after protected preflight'}
+            $before=Get-Content 'delivery-report/defender-preferences.json' -Raw | ConvertFrom-Json
+            $after=Get-Content 'delivery-report/defender-preferences-final.json' -Raw | ConvertFrom-Json
+            if(($before|ConvertTo-Json -Depth 5 -Compress) -ne ($after|ConvertTo-Json -Depth 5 -Compress)){throw 'Protection preferences changed'}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vpn-018-final-exact-evidence
+          path: delivery-report/
+          if-no-files-found: warn
+          retention-days: 30
+
+
