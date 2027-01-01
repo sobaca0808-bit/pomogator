@@ -1,0 +1,57 @@
+diff --git a/proxy/tun/pomogator_windows.go b/proxy/tun/pomogator_windows.go
+index 9437d5d..b331972 100644
+--- a/proxy/tun/pomogator_windows.go
++++ b/proxy/tun/pomogator_windows.go
+@@ -89,11 +89,14 @@ func addPomogatorPeerPermits(pinner *runtime.Pinner, appID *fwpByteBlob, peer po
+ 			condition(&fwpmConditionIPRemoteAddress, fwpUint32, uintptr(binary.BigEndian.Uint32(server[:]))),
+ 			condition(&fwpmConditionIPRemotePort, fwpUint16, uintptr(peer.server.Port())),
+-			condition(&fwpmConditionIPLocalAddress, fwpUint32, uintptr(binary.BigEndian.Uint32(source[:]))),
+-			condition(&fwpmConditionIPLocalInterface, fwpUint64, uintptr(unsafe.Pointer(uplink))),
+ 		}
+-		// PPP is point-to-point. Match the verified local PPP interface and
+-		// source, not a second potentially different next-hop LUID at ALE.
++		// At ALE_AUTH_CONNECT local interface selection can still be provisional
++		// on PPP. Do not duplicate source binding here. The Xray outbound pins
++		// the preferred IPv4 and adapter, and the controller checks the route.
++		// Both identity rules always require the exact remote tuple.
+ 		if uint64(peer.uplink)>>48 != 23 {
+-			conditions = append(conditions, condition(&fwpmConditionIPNexthopInterface, fwpUint64, uintptr(unsafe.Pointer(uplink))))
++			conditions = append(conditions,
++				condition(&fwpmConditionIPLocalAddress, fwpUint32, uintptr(binary.BigEndian.Uint32(source[:]))),
++				condition(&fwpmConditionIPLocalInterface, fwpUint64, uintptr(unsafe.Pointer(uplink))),
++				condition(&fwpmConditionIPNexthopInterface, fwpUint64, uintptr(unsafe.Pointer(uplink))))
+ 		}
+ 		err := add(&fwpmLayerALEAuthConnectV4, identity.name, 0, fwpActionPermit, weightXray, conditions...)
+diff --git a/proxy/tun/pomogator_windows_test.go b/proxy/tun/pomogator_windows_test.go
+index 9a9be4c..ef56c0b 100644
+--- a/proxy/tun/pomogator_windows_test.go
++++ b/proxy/tun/pomogator_windows_test.go
+@@ -32,5 +32,5 @@ func TestPomogatorPeerRequiresExplicitScope(t *testing.T) {
+ 
+ // Inspect the native conditions supplied to BFE, including both identities.
+-// Six mandatory conditions on PPP and seven on other interfaces.
++// Four mandatory conditions on PPP and seven on other interfaces.
+ func TestPomogatorPeerFilterScope(t *testing.T) {
+ 	for name, protocol := range map[string]uint8{"tcp": windows.IPPROTO_TCP, "udp": windows.IPPROTO_UDP} {
+@@ -53,5 +53,5 @@ func checkPomogatorPeerFilterScope(t *testing.T, protocol uint8, luid winipcfg.L
+ 	count := 7
+ 	if uint64(luid)>>48 == 23 {
+-		count = 6
++		count = 4
+ 	}
+ 	err := addPomogatorPeerPermits(&pinner, blob, peer, func(layer *windows.GUID, _ string, flags, action uint32, weight uint8, conditions ...fwpmFilterCondition0) error {
+@@ -60,7 +60,11 @@ func checkPomogatorPeerFilterScope(t *testing.T, protocol uint8, luid winipcfg.L
+ 			t.Fatal("unexpected filter or broad permit")
+ 		}
+-		uplinkPtr := conditions[5].conditionValue.value
+-		if uplinkPtr == 0 {
+-			t.Fatal("LUID is missing")
++		var uplinkPtr uintptr
++		if count == 7 {
++			uplinkPtr = conditions[5].conditionValue.value
++			if uplinkPtr == 0 { t.Fatal("LUID is missing") }
++		}
++		if weightXray <= weightBlock || weightXray <= weightAllExceptLAN {
++			t.Fatal("Peer transport must precede our own leak filters")
+ 		}
+ 		want := []struct {

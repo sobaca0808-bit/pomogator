@@ -1,0 +1,5 @@
+# 0.4.9 TCP candidate (not a confirmed field fix)
+
+Base application and direct VLESS topology: fe0658cf18697bdd040acb007e06a4f4fc01ebcf. The exact pinned Xray 26.11.9 source archive is verified before modification. Only the inbound TCP path of an owned Windows PmtVpn adapter selects the pinned gVisor stack; the existing Wintun, UDP/DNS, routing, outbound interface selection, TLS and recovery remain unchanged. No fallback to the old TCP path after selection. No network/security setting changes outside the existing VPN transaction. The baseline available to the user is preserved at run 50663691351, artifact 17380713431.
+
+Test on Windows: raw IP TCP echo 1163, 1265 and 65536 bytes, WPF end-to-end TLS/VLESS/Wintun with independent curl 3 requests and a controlled startup failure; exact route, DNS, interface and PnP comparison; unchanged foreign device. Delivery is gated on successful tests. The lab uses a local VLESS and temporary private CA with cert/name checks, not Edward's profile, PPPoE or Kaspersky. The field failure must be evaluated separately.

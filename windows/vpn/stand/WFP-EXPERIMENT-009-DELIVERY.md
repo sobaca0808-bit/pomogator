@@ -1,0 +1,15 @@
+# Experiment 009 — delivery acceptance (2026-12-29 MSK)
+
+Functional acceptance remains PASS on two independent Windows runners: run [52396986460](https://github.com/sobaca0808-bit/pomogator/actions/runs/52396986460). See WFP-EXPERIMENT-009-REPORT.md. This is not a field confirmation of WinSock 10054.
+
+Delivery run [52397782743](https://github.com/sobaca0808-bit/pomogator/actions/runs/52397782743), job 162078246318, exact packaging commit 70baed6b84c4425f97781092edf2518597f0c462.
+
+- Both exact functional proof jobs verified.
+- Exact engine B SHA-256 461b46cfc78b16e43cd80d22c2a04f5ccf63c8e8066509241779bdad5109fecc, no native rebuild. Separate corresponding source archive [18091179461](https://github.com/sobaca0808-bit/pomogator/actions/runs/52397782743/artifacts/18091179461), SHA-256 b02370346ea85111313b47b595f57782dff33513bbfc99494522d984fedc1f8f.
+- Production managed build succeeded with TUN test injection disabled. One compiler warning CS8604 LocalData.cs:107 (possible null SID); no compile errors. Managed product version 0.4.13+70baed6b84c4425f97781092edf2518597f0c462.
+- Runtime ZIP assembled in runner: PomogatorVpn-0.4.13-win-x64.zip, 105019474 bytes, 479 files, SHA-256 e686521e4b739e14d9dac37b781bcd779b6605b296f2202db9fd03f641803fea. Only known managed files, documentation, manifest and exact B engine changed from baseline. Hash in evidence, runtime ZIP NOT uploaded because gate stopped.
+- MpCmdRun.exe custom scan of ZIP output: "Scan starting..."; "Scan finished."; "Scanning ... found no threats." At 22:22:21Z verification failed: "BLOCKER No verified scan-start/finish or detection/error events present". This does not establish a detection or a complete clean acceptance. Missing correlated Defender Operational evidence is the precise blocker; reason for missing events is not proven. Expanded content scan, original Chrome download, Explorer extraction, ordinary launch all skipped.
+- Defender preflight succeeded and postflight AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled all true; no exceptions used. No user machine or main changes.
+- Evidence archive [18090609922](https://github.com/sobaca0808-bit/pomogator/actions/runs/52397782743/artifacts/18090609922) includes log and candidate hash.
+
+Status: functional PASS; delivery BLOCKED; no field release. Next narrowly scoped packaging control: verify Defender Operational log availability and collect bounded delayed matching scan events (start, completion and absence of detection/error) for exact newly staged ZIP and expanded contents; retain existing hard gate and protection. Then Chrome Safe Browsing, Explorer extraction and ordinary launch on isolated Windows. Stop at any detection/warning; use a trusted code-signing process if Windows publisher warning blocks ordinary launch, not an override. Do not repeat network functionality already proved absent a relevant binary change; no field test until delivery accepted. No claim that Kaspersky or the real VLESS/REALITY, PPPoE path has been certified.
