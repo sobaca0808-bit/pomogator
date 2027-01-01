@@ -65,10 +65,10 @@ try{
             $count++
         }
         if($count -ne [int]$info.files-1){throw 'Manifest count mismatch'}
-        if($info.filename -ne 'PomogatorVpn-0.4.17-win-x64.zip'){throw 'ZIP version mismatch'}
+        if($info.filename -ne 'PomogatorVpn-0.4.18-win-x64.zip'){throw 'ZIP version mismatch'}
         foreach($file in @($exe,(Join-Path $dest 'PomogatorVpn.dll'))){
             $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-            if($v.ProductVersion -notmatch '^0\.4\.17(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.17(?:[.+-]|$)'){throw "Extracted version mismatch $file $($v.ProductVersion) $($v.FileVersion)"}
+            if($v.ProductVersion -notmatch '^0\.4\.18(?:[.+-]|$)' -or $v.FileVersion -notmatch '^0\.4\.18(?:[.+-]|$)'){throw "Extracted version mismatch $file $($v.ProductVersion) $($v.FileVersion)"}
             Write-Host "EXTRACTED_VERSION $([IO.Path]::GetFileName($file)) product=$($v.ProductVersion) file=$($v.FileVersion)"
         }
         Write-Host "EXPLORER_EXTRACT PASS $n files, $count manifest hashes equal; EXE $(Zone $exe)"
@@ -155,7 +155,7 @@ public static class StandWindows {
         }
         $apps=@(Get-Process PomogatorVpn -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $session -and $_.Path -eq $exe})
         if($apps.Count -gt 1){throw 'More than one target process'}
-        if($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne 0 -and $apps[0].MainWindowTitle -match 'ПОМОГАТОР VPN 0\.4\.17.*TAP / Wintun'){
+        if($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne 0 -and $apps[0].MainWindowTitle -match 'ПОМОГАТОР VPN 0\.4\.18.*TAP / Wintun'){
             $app=$apps[0];break
         }
         if($worker.HasExited -and $worker.ExitCode -ne 0){throw "Shell worker failed: $progress"}
