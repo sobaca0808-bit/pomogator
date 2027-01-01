@@ -20,8 +20,19 @@ if($Mode -eq 'Worker'){
 Start-Transcript -Path (Join-Path $out "resume-$Mode.log") -Force
 function Gate {
     Write-Host 'DEFENDER_STATUS_QUERY_BEGIN'
-    $m=Get-MpComputerStatus
-    $p=Get-MpPreference
+    # Retry only unavailable read-only Defender service queries, never a
+    # returned disabled protection state or a detection.
+    for($attempt=1;$attempt -le 6;$attempt++){
+        try {
+            $m=Get-MpComputerStatus -ErrorAction Stop
+            $p=Get-MpPreference -ErrorAction Stop
+            break
+        } catch {
+            if($attempt -eq 6 -or $_.Exception.Message -notmatch '0x800106ba'){throw}
+            Write-Host "DEFENDER_QUERY_UNAVAILABLE retry=$attempt"
+            Start-Sleep -Seconds 5
+        }
+    }
     if(!$m.RealTimeProtectionEnabled -or !$m.AntivirusEnabled -or !$m.OnAccessProtectionEnabled -or !$m.IoavProtectionEnabled -or $p.DisableIOAVProtection -or $p.DisableRealtimeMonitoring -or $p.DisableArchiveScanning -or !$p.DisableAutoExclusions -or $p.PUAProtection -ne 1){throw 'Protection gate lost'}
     foreach($name in @('ExclusionPath','ExclusionExtension','ExclusionProcess','ExclusionIpAddress')){if(@($p.$name|Where-Object {$_}).Count){throw "Defender exclusion present $name"}}
     $since=[DateTime]::Parse((Get-Content (Join-Path $out 'protected-start.txt') -Raw)).ToLocalTime()
